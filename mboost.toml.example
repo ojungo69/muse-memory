@@ -1,0 +1,27 @@
+# Copy to `mboost.toml` in your project root (or pass `--config path/to/mboost.toml`).
+# Precedence: CLI flags > environment variables (MBOOST_*) > mboost.toml > defaults.
+
+[corpus]
+# Optional corpus root directory (defaults to current working directory).
+# root = "."
+# Directory containing your Markdown memory files (strictly read-only).
+memory_dir = "./memory"
+# Optional top-level evergreen summary file (included if present; set "" to disable).
+memory_file = "./MEMORY.md"
+# Top-level subdirectories inside memory_dir to skip (merged with defaults).
+exclude_dirs = ["bank", "index", ".mboost", ".git"]
+max_chunk_chars = 1200
+
+[storage]
+# Directory where memory-boost stores index.db, lint-ack.json, and caches.
+data_dir = "./.mboost"
+# Optional shared ONNX model cache directory (defaults to `<data_dir>/model-cache`).
+# model_cache = "./.mboost/model-cache"
+
+[search]
+# Embedding model key:
+#   - "static-embedding-japanese" (default: hotchpotch/static-embedding-japanese, 512d, ~34 MiB, MIT)
+#   - "ruri-v3-30m" (optional: cl-nagoya/ruri-v3-30m via ONNX, 256d, Apache-2.0)
+model = "static-embedding-japanese"
+# Optional CPU thread count for ONNX Runtime (defaults to min(2, cpu_count)).
+# local_threads = 2

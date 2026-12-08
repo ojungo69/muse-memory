@@ -1,0 +1,32 @@
+# Python bytecode & packaging
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Tool-generated state, indexes, caches, temporary files, and reports
+.mboost/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.lock
+*.lock
+.*.tmp
+.dl-*/
+*.incomplete
+model-cache/
+lint-ack.json
+lint-report*.md
+logs/
+
+# Local environment files
+.env
+.env.*
+!.env.example

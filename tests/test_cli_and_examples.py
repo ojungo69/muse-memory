@@ -1,0 +1,347 @@
+"""End-to-end offline tests for mboost.cli, examples/corpus, --out guard (standard + flat), and wrapper."""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from mboost import cli, config, embeddings
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+EXAMPLE_CORPUS = REPO_ROOT / "examples" / "corpus"
+
+
+def _patch_offline_embeddings(monkeypatch, cache_dir: Path) -> config.ModelSpec:
+    spec = config.ModelSpec("dummy", "example/dummy", "example/dummy", "onnx/m.onnx", "tokenizer.json", dim=4)
+    mdir, onnx_p, tok_p = embeddings.model_cache_paths(spec, cache_dir=cache_dir)
+    mdir.mkdir(parents=True, exist_ok=True)
+    onnx_p.write_bytes(b"onnx-stub")
+    tok_p.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(config, "active_model_spec", lambda key=None: spec)
+
+    def fake_embed(texts, *, role="passage", spec=None, cache_dir=None, threads=None, cfg=None):
+        out = []
+        for t in texts:
+            h = hashlib.sha256(t.encode("utf-8")).digest()
+            out.append(embeddings.normalize_vector(np.array([(b - 128) / 128.0 for b in h[:4]], dtype=np.float32)))
+        return out
+
+    monkeypatch.setattr(embeddings, "embed_texts", fake_embed)
+    return spec
+
+
+def test_out_guard_standard_and_flat_layouts(tmp_path):
+    # --- Standard layout: root/MEMORY.md + root/memory/ + root/.mboost/ ---
+    root = tmp_path / "std"
+    mem_dir = root / "memory"
+    mem_dir.mkdir(parents=True)
+    mem_file = root / "MEMORY.md"
+    mem_file.write_text("ORIGINAL MEMORY", encoding="utf-8")
+    existing_note = mem_dir / "2026-11-25.md"
+    existing_note.write_text("ORIGINAL NOTE", encoding="utf-8")
+    cfg_std = config.load_config(root=root, cwd=tmp_path)
+
+    # 1) Direct MEMORY.md overwrite rejected
+    with pytest.raises(ValueError, match="read-only memory file"):
+        cli.safe_write_output(mem_file, "CLOBBER", cfg=cfg_std)
+    assert mem_file.read_text(encoding="utf-8") == "ORIGINAL MEMORY"
+
+    # 2) Existing note inside memory/ rejected
+    with pytest.raises(ValueError, match="read-only memory directory"):
+        cli.safe_write_output(existing_note, "CLOBBER", cfg=cfg_std)
+    assert existing_note.read_text(encoding="utf-8") == "ORIGINAL NOTE"
+
+    # 3) New nested file inside memory/ rejected without creating parent dir
+    nested = mem_dir / "sub" / "report.md"
+    with pytest.raises(ValueError, match="read-only memory directory"):
+        cli.safe_write_output(nested, "CLOBBER", cfg=cfg_std)
+    assert not nested.parent.exists()
+
+    # 4) Symlink to MEMORY.md rejected
+    sym_file = tmp_path / "link-to-mem.md"
+    sym_file.symlink_to(mem_file)
+    with pytest.raises(ValueError, match="symlink"):
+        cli.safe_write_output(sym_file, "CLOBBER", cfg=cfg_std)
+    assert mem_file.read_text(encoding="utf-8") == "ORIGINAL MEMORY"
+
+    # 5) Directory symlink into memory/ rejected via realpath
+    sym_dir = tmp_path / "alias-mem"
+    sym_dir.symlink_to(mem_dir)
+    with pytest.raises(ValueError, match="read-only memory directory"):
+        cli.safe_write_output(sym_dir / "sneaky.md", "CLOBBER", cfg=cfg_std)
+    assert not (mem_dir / "sneaky.md").exists()
+
+    # 6) Any symlink target rejected even if pointing outside corpus
+    safe_sym = tmp_path / "safe-link.md"
+    safe_sym.symlink_to(tmp_path / "safe.md")
+    with pytest.raises(ValueError, match="symlink"):
+        cli.safe_write_output(safe_sym, "DATA", cfg=cfg_std)
+
+    # 7) Directory target rejected
+    out_dir = tmp_path / "existing-dir"
+    out_dir.mkdir()
+    with pytest.raises(ValueError, match="directory"):
+        cli.safe_write_output(out_dir, "DATA", cfg=cfg_std)
+
+    # 8) Normal path outside corpus succeeds atomically
+    out_ok = tmp_path / "reports" / "lint.md"
+    cli.safe_write_output(out_ok, "OK REPORT", cfg=cfg_std)
+    assert out_ok.read_text(encoding="utf-8") == "OK REPORT"
+
+    # --- Flat layout: memory_dir == root, data_dir == root/.mboost ---
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    (flat / "MEMORY.md").write_text("FLAT MEMORY", encoding="utf-8")
+    (flat / "notes.md").write_text("# Notes\n", encoding="utf-8")
+    cfg_flat = config.load_config(root=flat, cwd=tmp_path)
+    assert cfg_flat.memory_dir == flat
+
+    # Writing directly inside flat root or unexcluded subdir is rejected
+    with pytest.raises(ValueError, match="read-only memory directory"):
+        cli.safe_write_output(flat / "report.md", "NOPE", cfg=cfg_flat)
+    with pytest.raises(ValueError, match="read-only memory directory"):
+        cli.safe_write_output(flat / "sub" / "report.md", "NOPE", cfg=cfg_flat)
+
+    # Writing inside excluded tool-owned .mboost/ IS allowed in flat layout
+    flat_ok = flat / ".mboost" / "lint-report.md"
+    cli.safe_write_output(flat_ok, "FLAT REPORT", cfg=cfg_flat)
+    assert flat_ok.read_text(encoding="utf-8") == "FLAT REPORT"
+
+    # Custom data_dir inside flat root that is NOT excluded is still rejected
+    cfg_unexcl = config.load_config(root=flat, data_dir=flat / "custom_data", cwd=tmp_path)
+    with pytest.raises(ValueError, match="read-only memory directory"):
+        cli.safe_write_output(flat / "custom_data" / "lint.md", "NOPE", cfg=cfg_unexcl)
+
+    # Once excluded, writing into custom_data is allowed
+    cfg_excl = config.load_config(root=flat, data_dir=flat / "custom_data", excluded_dirs=["custom_data"], cwd=tmp_path)
+    cli.safe_write_output(flat / "custom_data" / "lint.md", "ALLOWED", cfg=cfg_excl)
+    assert (flat / "custom_data" / "lint.md").read_text(encoding="utf-8") == "ALLOWED"
+
+
+def test_examples_corpus_cli_end_to_end(tmp_path, monkeypatch, capsys):
+    corpus = tmp_path / "corpus"
+    shutil.copytree(EXAMPLE_CORPUS, corpus)
+    _patch_offline_embeddings(monkeypatch, corpus / ".mboost" / "model-cache")
+
+    # 1. index
+    cli.main(["index", "--root", str(corpus)])
+    out_idx = capsys.readouterr().out
+    assert "indexed 6 file(s)" in out_idx
+
+    # 2. hybrid search + canary token in later chunk
+    cli.main(["search", "AURORA-LATER-CHUNK-OK 2026-11-25", "--root", str(corpus), "--json"])
+    hits = json.loads(capsys.readouterr().out)
+    assert hits and hits[0]["path"] == "memory/2026-11-25.md"
+
+    # 3. --fts-only mixed 3+2 Japanese query & 1-char CJK query
+    cli.main(["search", "北風クラウド 構成", "--fts-only", "--root", str(corpus), "--json"])
+    mixed_hits = json.loads(capsys.readouterr().out)
+    assert mixed_hits and mixed_hits[0]["path"] == "memory/2026-11-25.md"
+
+    cli.main(["search", "税", "--fts-only", "--root", str(corpus), "--json"])
+    tax_hits = json.loads(capsys.readouterr().out)
+    assert tax_hits and tax_hits[0]["path"] == "memory/2026-11-25.md"
+
+    # 4. --since + --path pre-filters
+    cli.main(["search", "Project Beacon", "--since", "2026-11-20", "--path", "people/", "--root", str(corpus), "--json"])
+    filt_hits = json.loads(capsys.readouterr().out)
+    assert filt_hits and all(h["path"].startswith("memory/people/") for h in filt_hits)
+
+    # 5. lint (conventions default) & --out rejection on corpus file
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["lint", "--root", str(corpus), "--out", str(corpus / "MEMORY.md")])
+    assert exc.value.code == 2
+    assert "read-only memory file" in capsys.readouterr().err
+
+    safe_out = corpus / ".mboost" / "lint.json"
+    cli.main(["lint", "--json", "--out", str(safe_out), "--root", str(corpus)])
+    capsys.readouterr()
+    lint_data = json.loads(safe_out.read_text(encoding="utf-8"))
+    assert lint_data["mode"] == "conventions"
+    assert lint_data["summary"]["open_overdue_or_today"] >= 1
+    assert lint_data["summary"]["open_no_deadline"] >= 2
+    assert lint_data["summary"]["upcoming_open_count"] >= 2
+
+    # --heuristics picks up historical pending & stale lines
+    cli.main(["lint", "--heuristics", "--json", "--root", str(corpus)])
+    heur_data = json.loads(capsys.readouterr().out)
+    assert heur_data["mode"] == "heuristics"
+    assert heur_data["summary"]["stale_count"] >= 2
+
+    # 6. lint-ack add -> list -> lint suppresses -> rm
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["lint-ack", "add", "memory/2026-11-25.md:5", "-r", "test", "--until", "", "--root", str(corpus)])
+    assert exc.value.code == 2
+    capsys.readouterr()
+
+    cli.main(["lint-ack", "add", "memory/2026-11-25.md:5", "-r", "Handled offline", "--root", str(corpus)])
+    capsys.readouterr()
+    cli.main(["lint", "--json", "--root", str(corpus)])
+    assert json.loads(capsys.readouterr().out)["summary"]["acked_count"] == 1
+
+    cli.main(["lint-ack", "list", "--json", "--root", str(corpus)])
+    listed = json.loads(capsys.readouterr().out)
+    assert len(listed) == 1
+
+    cli.main(["lint-ack", "rm", listed[0]["id"], "--root", str(corpus)])
+    capsys.readouterr()
+
+    # 7. status --check-fts --json (4 sections, no timer field)
+    cli.main(["status", "--check-fts", "--json", "--root", str(corpus)])
+    st = json.loads(capsys.readouterr().out)
+    assert set(st.keys()) == {"today", "corpus", "index", "model_cache", "lint_ack", "warnings"}
+    assert st["corpus"]["files"] == 6
+    assert st["index"]["fts_ok"] is True
+    assert st["model_cache"]["ok"] is True
+    assert st["lint_ack"] == {"ok": True, "active": 0, "expired": 0}
+    assert st["warnings"] == []
+
+
+def test_cli_error_paths_status_text_and_broken_pipe(tmp_path, monkeypatch, capsys):
+    corpus = tmp_path / "vault"
+    (corpus / "memory").mkdir(parents=True)
+    (corpus / "MEMORY.md").write_text("# Root\n- ⏳ OPEN (due: 2026-11-01) Task\n", encoding="utf-8")
+    (corpus / "memory" / "2026-11-25.md").write_text("# Log\nAurora note.\n", encoding="utf-8")
+    _patch_offline_embeddings(monkeypatch, corpus / ".mboost" / "model-cache")
+
+    # Search before index -> exit 1
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["search", "Aurora", "--root", str(corpus)])
+    assert exc.value.code == 1
+    capsys.readouterr()
+
+    # Build index with common flag placed BEFORE subcommand
+    cli.main(["--root", str(corpus), "index", "--full"])
+    capsys.readouterr()
+
+    # Invalid search & config flags -> exit 2
+    for bad_args in (
+        ["search", "q", "--limit", "0", "--root", str(corpus)],
+        ["search", "q", "--since", "not-a-date", "--root", str(corpus)],
+        ["status", "--config", str(tmp_path / "missing.toml")],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(bad_args)
+        assert exc.value.code == 2
+        capsys.readouterr()
+
+    # Plant .incomplete residue in model-cache and inspect text status output
+    (corpus / ".mboost" / "model-cache" / "broken.incomplete").write_bytes(b"123")
+    cli.main(["status", "--check-fts", "--root", str(corpus)])
+    captured = capsys.readouterr()
+    assert "FTS=OK" in captured.out
+    assert "model-cache: WARN" in captured.out
+    assert "residue" in captured.err
+
+    # lint-ack rm nonexistent ID -> exit 1; remove --expired -> exit 0
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["lint-ack", "rm", "nonexistent-id", "--root", str(corpus)])
+    assert exc.value.code == 1
+    capsys.readouterr()
+    cli.main(["lint-ack", "remove", "--expired", "--root", str(corpus)])
+    assert "pruned 0" in capsys.readouterr().out
+
+    # BrokenPipeError in main exits cleanly with code 0
+    monkeypatch.setattr(cli, "cmd_status", lambda a, c: (_ for _ in ()).throw(BrokenPipeError()))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["status", "--root", str(corpus)])
+    assert exc.value.code == 0
+
+
+def test_thin_wrapper_memory_boost_py_cli_help():
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "memory_boost.py"), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    for cmd in ("index", "search", "lint", "lint-ack", "status"):
+        assert cmd in proc.stdout
+    # Deprecated compatibility options are not exposed in the clean OSS CLI
+    assert "--backend" not in proc.stdout
+    assert "--ai" not in proc.stdout
+
+
+def test_cli_staleness_notice_channels_invalid_toml_and_ack_variants(tmp_path, monkeypatch, capsys):
+    corpus = tmp_path / "vault"
+    (corpus / "memory").mkdir(parents=True)
+    note = corpus / "memory" / "2026-11-25.md"
+    note.write_text(
+        "# Release\n"
+        "- ⏳ OPEN (due: 2026-11-20) Verify checksum\n"
+        "- ⏳ OPEN (due: 2026-11-21) Expired snooze demo\n",
+        encoding="utf-8",
+    )
+    _patch_offline_embeddings(monkeypatch, corpus / ".mboost" / "model-cache")
+
+    cli.main(["index", "--root", str(corpus)])
+    capsys.readouterr()
+
+    # Modify note so index becomes stale
+    note.write_text(
+        "# Release\n"
+        "- ⏳ OPEN (due: 2026-11-20) Verify checksum\n"
+        "- ⏳ OPEN (due: 2026-11-21) Expired snooze demo\n"
+        "- Added line after indexing.\n",
+        encoding="utf-8",
+    )
+    # In --json mode, staleness notice goes to stderr and stdout remains pure JSON
+    cli.main(["search", "Verify checksum", "--json", "--root", str(corpus)])
+    cap_json = capsys.readouterr()
+    assert "behind the corpus" in cap_json.err
+    assert isinstance(json.loads(cap_json.out), list)
+
+    # In text mode, staleness notice appears on stdout
+    cli.main(["search", "Verify checksum", "--root", str(corpus)])
+    cap_txt = capsys.readouterr()
+    assert "behind the corpus" in cap_txt.out
+
+    # lint-ack add via --path + --text + --heading + expired --until, then list --all --json
+    cli.main([
+        "lint-ack", "add",
+        "--path", "memory/2026-11-25.md",
+        "--text", "- ⏳ OPEN (due: 2026-11-21) Expired snooze demo",
+        "--heading", "Release",
+        "-r", "Old snooze",
+        "--until", "2020-01-01",
+        "--root", str(corpus),
+    ])
+    capsys.readouterr()
+    cli.main(["lint-ack", "list", "--json", "--root", str(corpus)])
+    assert json.loads(capsys.readouterr().out) == []
+    cli.main(["lint-ack", "list", "--all", "--json", "--root", str(corpus)])
+    all_acks = json.loads(capsys.readouterr().out)
+    assert len(all_acks) == 1 and all_acks[0]["active"] is False
+
+    # Invalid TOML exits with code 2
+    bad_toml = tmp_path / "broken.toml"
+    bad_toml.write_text("[corpus\nnot valid toml", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["status", "--config", str(bad_toml)])
+    assert exc.value.code == 2
+    assert "config error" in capsys.readouterr().err
+
+
+def test_cli_unknown_model_and_console_script_alias(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["status", "--root", str(tmp_path), "--model", "nonexistent-model"])
+    assert exc.value.code == 2
+    assert "Unsupported embedding model" in capsys.readouterr().err
+
+    # Verify both installed console scripts work when invoked from the active environment
+    bin_dir = Path(sys.executable).parent
+    for exe_name in ("mboost", "memory-boost"):
+        exe = bin_dir / exe_name
+        if exe.is_file():
+            proc = subprocess.run([str(exe), "--help"], capture_output=True, text=True, check=False)
+            assert proc.returncode == 0
+            assert "index" in proc.stdout and "status" in proc.stdout
+
