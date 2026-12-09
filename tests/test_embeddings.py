@@ -43,8 +43,16 @@ def test_inspect_model_cache_health(tmp_path):
     assert any(".dl-orphan" in r for r in st_res["residue"])
 
 
-def test_ensure_model_files_atomic_and_cached(tmp_path, monkeypatch):
-    spec = config.ModelSpec("aurora-demo", "example/aurora-demo", "example/aurora-demo", "onnx/model.onnx", "tokenizer.json", dim=4)
+def test_ensure_model_files_atomic_and_cached(tmp_path, monkeypatch, capsys):
+    spec = config.ModelSpec(
+        "aurora-demo",
+        "example/aurora-demo",
+        "example/aurora-demo",
+        "onnx/model.onnx",
+        "tokenizer.json",
+        dim=4,
+        approx_size_mb=129,
+    )
     calls: list[str] = []
 
     def fake_dl(repo_id, filename, local_dir):
@@ -60,12 +68,17 @@ def test_ensure_model_files_atomic_and_cached(tmp_path, monkeypatch):
     monkeypatch.setattr(tokenizers.Tokenizer, "from_file", staticmethod(lambda p: object()))
 
     onnx_p, tok_p = embeddings.ensure_model_files(spec, cache_dir=tmp_path)
+    cap1 = capsys.readouterr()
+    assert cap1.out == ""
+    assert "Downloading ONNX model aurora-demo" in cap1.err and "~129 MiB" in cap1.err
     assert onnx_p.is_file() and tok_p.is_file()
     assert len(calls) == 2
     assert embeddings.inspect_model_cache(spec, cache_dir=tmp_path)["residue"] == []
 
-    # Second call uses cached files without touching Hugging Face Hub
+    # Second call uses cached files without touching Hugging Face Hub or printing notice
     embeddings.ensure_model_files(spec, cache_dir=tmp_path)
+    cap2 = capsys.readouterr()
+    assert cap2.err == ""
     assert len(calls) == 2
 
 
@@ -184,10 +197,35 @@ def test_local_embedder_matryoshka_mean_pooling_and_order_restore(tmp_path, monk
     assert vecs[0][0] > vecs[2][0] > vecs[1][0]
 
     monkeypatch.setattr(ort, "InferenceSession", lambda *a, **kw: FakeSession3D())
-    spec3d = config.ModelSpec("m3d", "example/m3d", "example/m3d", "m.onnx", "tok.json", dim=4, batch_size=2)
+    spec3d = config.ModelSpec("m3d", "example/m3d", "example/m3d", "m.onnx", "tok.json", dim=4, batch_size=2, pooling="mean")
     emb3d = embeddings._LocalEmbedder(spec3d, tmp_path / "m.onnx", tmp_path / "tok.json", threads=2)
     v3 = emb3d.encode(["hello"])[0]
     assert np.allclose(v3, [0.5, 0.5, 0.5, 0.5], atol=1e-5)
+
+    # CLS pooling takes token 0 directly instead of averaging over sequence tokens
+    class FakeSession3DCls(FakeSession3D):
+        def run(self, _out, feed):
+            n, seq = feed["input_ids"].shape
+            arr = np.zeros((n, seq, 4), dtype=np.float32)
+            arr[:, 0, :] = [3.0, 4.0, 0.0, 0.0]  # CLS token
+            arr[:, 1, :] = [0.0, 0.0, 10.0, 0.0]  # non-CLS unmasked token
+            arr[:, 2, :] = [0.0, 0.0, 0.0, 99.0]  # masked token
+            return [arr]
+
+    monkeypatch.setattr(ort, "InferenceSession", lambda *a, **kw: FakeSession3DCls())
+    spec_cls = config.ModelSpec("m3d-cls", "example/cls", "example/cls", "m.onnx", "tok.json", dim=4, batch_size=2, pooling="cls")
+    emb_cls = embeddings._LocalEmbedder(spec_cls, tmp_path / "m.onnx", tmp_path / "tok.json", threads=2)
+    v_cls = emb_cls.encode(["hello"])[0]
+    assert np.allclose(v_cls, [0.6, 0.8, 0.0, 0.0], atol=1e-5)
+
+    spec_mean = config.ModelSpec("m3d-mean", "example/mean", "example/mean", "m.onnx", "tok.json", dim=4, batch_size=2, pooling="mean")
+    emb_mean = embeddings._LocalEmbedder(spec_mean, tmp_path / "m.onnx", tmp_path / "tok.json", threads=2)
+    v_mean = emb_mean.encode(["hello"])[0]
+    assert v_mean[2] > 0.5  # includes token 1 in mean pooling
+
+    spec_bad = config.ModelSpec("m3d-bad", "example/bad", "example/bad", "m.onnx", "tok.json", dim=4, pooling="max")
+    with pytest.raises(ValueError, match="Unsupported pooling mode"):
+        embeddings._LocalEmbedder(spec_bad, tmp_path / "m.onnx", tmp_path / "tok.json", threads=2)
 
 
 def test_get_embedder_caches_and_uses_app_config(tmp_path, monkeypatch):

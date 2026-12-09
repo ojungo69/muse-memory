@@ -133,14 +133,14 @@ def test_examples_corpus_cli_end_to_end(tmp_path, monkeypatch, capsys):
     # 1. index
     cli.main(["index", "--root", str(corpus)])
     out_idx = capsys.readouterr().out
-    assert "indexed 6 file(s)" in out_idx
+    assert "indexed 7 file(s)" in out_idx
 
     # 2. hybrid search + canary token in later chunk
     cli.main(["search", "AURORA-LATER-CHUNK-OK 2026-11-25", "--root", str(corpus), "--json"])
     hits = json.loads(capsys.readouterr().out)
     assert hits and hits[0]["path"] == "memory/2026-11-25.md"
 
-    # 3. --fts-only mixed 3+2 Japanese query & 1-char CJK query
+    # 3. --fts-only multilingual queries (JA 3+2, 1-char CJK, short EN, diacritics, Hangul)
     cli.main(["search", "北風クラウド 構成", "--fts-only", "--root", str(corpus), "--json"])
     mixed_hits = json.loads(capsys.readouterr().out)
     assert mixed_hits and mixed_hits[0]["path"] == "memory/2026-11-25.md"
@@ -148,6 +148,18 @@ def test_examples_corpus_cli_end_to_end(tmp_path, monkeypatch, capsys):
     cli.main(["search", "税", "--fts-only", "--root", str(corpus), "--json"])
     tax_hits = json.loads(capsys.readouterr().out)
     assert tax_hits and tax_hits[0]["path"] == "memory/2026-11-25.md"
+
+    cli.main(["search", "Go CI", "--fts-only", "--root", str(corpus), "--json"])
+    en_hits = json.loads(capsys.readouterr().out)
+    assert en_hits and en_hits[0]["path"] == "memory/2026-12-02.md"
+
+    cli.main(["search", "cafe munchen", "--fts-only", "--root", str(corpus), "--json"])
+    eu_hits = json.loads(capsys.readouterr().out)
+    assert eu_hits and eu_hits[0]["path"] == "memory/2026-12-02.md"
+
+    cli.main(["search", "AI회의", "--fts-only", "--root", str(corpus), "--json"])
+    ko_hits = json.loads(capsys.readouterr().out)
+    assert ko_hits and ko_hits[0]["path"] == "memory/2026-12-02.md"
 
     # 4. --since + --path pre-filters
     cli.main(["search", "Project Beacon", "--since", "2026-11-20", "--path", "people/", "--root", str(corpus), "--json"])
@@ -197,7 +209,7 @@ def test_examples_corpus_cli_end_to_end(tmp_path, monkeypatch, capsys):
     cli.main(["status", "--check-fts", "--json", "--root", str(corpus)])
     st = json.loads(capsys.readouterr().out)
     assert set(st.keys()) == {"today", "corpus", "index", "model_cache", "lint_ack", "warnings"}
-    assert st["corpus"]["files"] == 6
+    assert st["corpus"]["files"] == 7
     assert st["index"]["fts_ok"] is True
     assert st["model_cache"]["ok"] is True
     assert st["lint_ack"] == {"ok": True, "active": 0, "expired": 0}
@@ -263,8 +275,9 @@ def test_thin_wrapper_memory_boost_py_cli_help():
         check=False,
     )
     assert proc.returncode == 0
-    for cmd in ("index", "search", "lint", "lint-ack", "status"):
+    for cmd in ("index", "search", "models", "lint", "lint-ack", "status"):
         assert cmd in proc.stdout
+    assert "multilingual-e5-small" in proc.stdout
     # Deprecated compatibility options are not exposed in the clean OSS CLI
     assert "--backend" not in proc.stdout
     assert "--ai" not in proc.stdout
@@ -336,12 +349,142 @@ def test_cli_unknown_model_and_console_script_alias(tmp_path, capsys):
     assert exc.value.code == 2
     assert "Unsupported embedding model" in capsys.readouterr().err
 
-    # Verify both installed console scripts work when invoked from the active environment
+    # Verify installed console scripts work when invoked from the active environment
     bin_dir = Path(sys.executable).parent
-    for exe_name in ("mboost", "memory-boost"):
+    for exe_name in ("mboost", "muse-memory", "memory-boost"):
         exe = bin_dir / exe_name
         if exe.is_file():
             proc = subprocess.run([str(exe), "--help"], capture_output=True, text=True, check=False)
             assert proc.returncode == 0
-            assert "index" in proc.stdout and "status" in proc.stdout
+            assert "index" in proc.stdout and "models" in proc.stdout and "status" in proc.stdout
+
+
+def test_cli_models_explain_no_stale_check_and_lint_today(tmp_path, monkeypatch, capsys):
+    from mboost import db
+
+    corpus = tmp_path / "vault"
+    (corpus / "memory").mkdir(parents=True)
+    note = corpus / "memory" / "2026-12-01.md"
+    note.write_text(
+        "# Release\n"
+        "- ⏳ OPEN (due: 2026-12-10) Publish v0.2.0 notes\n"
+        "- Aurora checklist verification for Go CI.\n",
+        encoding="utf-8",
+    )
+
+    # 1. mboost models --json and text output
+    cli.main(["models", "--root", str(corpus), "--json"])
+    mod_json = json.loads(capsys.readouterr().out)
+    assert mod_json["default_model"] == "multilingual-e5-small"
+    assert mod_json["active_model"] == "multilingual-e5-small"
+    keys = [m["key"] for m in mod_json["models"]]
+    assert keys == ["multilingual-e5-small", "static-multilingual", "static-embedding-japanese", "ruri-v3-30m"]
+    assert all(m["cached"] is False for m in mod_json["models"])
+
+    # Plant cached files for default model and verify text output reflects cached status
+    spec_def = config.active_model_spec("multilingual-e5-small")
+    mdir, onnx_p, tok_p = embeddings.model_cache_paths(spec_def, cache_dir=corpus / ".mboost" / "model-cache")
+    mdir.mkdir(parents=True, exist_ok=True)
+    onnx_p.write_bytes(b"onnx-stub")
+    tok_p.write_text("{}", encoding="utf-8")
+
+    cli.main(["models", "--root", str(corpus)])
+    mod_txt = capsys.readouterr().out
+    assert "# muse-memory models" in mod_txt
+    assert "multilingual-e5-small [default, active]" in mod_txt
+    assert "cached (" in mod_txt and "not downloaded" in mod_txt
+
+    # 2. lint --today YYYY-MM-DD deterministic override + invalid date -> exit 2
+    cli.main(["lint", "--today", "2026-12-09", "--json", "--root", str(corpus)])
+    l_before = json.loads(capsys.readouterr().out)
+    assert l_before["today"] == "2026-12-09"
+    assert l_before["summary"]["open_overdue_or_today"] == 0
+    assert l_before["summary"]["upcoming_open_count"] == 1
+
+    cli.main(["lint", "--today", "2026-12-10", "--json", "--root", str(corpus)])
+    l_due = json.loads(capsys.readouterr().out)
+    assert l_due["today"] == "2026-12-10"
+    assert l_due["summary"]["open_overdue_or_today"] == 1
+    assert l_due["items"][0]["kind"] == "open_today"
+
+    cli.main(["lint", "--today", "2026-12-11", "--json", "--root", str(corpus)])
+    l_over = json.loads(capsys.readouterr().out)
+    assert l_over["items"][0]["kind"] == "open_overdue"
+
+    for bad_today in ("not-a-date", "2026-02-30", ""):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(["lint", "--today", bad_today, "--root", str(corpus)])
+        assert exc.value.code == 2
+        assert "Invalid --today" in capsys.readouterr().err
+
+    # 3. search --explain (JSON & text) + --no-stale-check + single DB open
+    _patch_offline_embeddings(monkeypatch, corpus / ".mboost" / "model-cache")
+    cli.main(["index", "--root", str(corpus)])
+    capsys.readouterr()
+
+    # Modify file to trigger staleness
+    note.write_text(
+        "# Release\n"
+        "- ⏳ OPEN (due: 2026-12-10) Publish v0.2.0 notes\n"
+        "- Aurora checklist verification for Go CI.\n"
+        "- Extra line.\n",
+        encoding="utf-8",
+    )
+
+    open_count = 0
+    real_open_db = db.open_db
+
+    def counting_open_db(*a, **kw):
+        nonlocal open_count
+        open_count += 1
+        return real_open_db(*a, **kw)
+
+    monkeypatch.setattr(db, "open_db", counting_open_db)
+
+    # Normal search opens DB ONCE and shows staleness notice + explain breakdown
+    cli.main(["search", "Aurora checklist", "--explain", "--root", str(corpus)])
+    cap_exp = capsys.readouterr()
+    assert open_count == 1
+    assert "behind the corpus" in cap_exp.out
+    assert "explain: rrf=" in cap_exp.out
+
+    # --no-stale-check skips staleness notice and still opens DB once
+    open_count = 0
+    cli.main(["search", "Aurora checklist", "--explain", "--no-stale-check", "--json", "--root", str(corpus)])
+    cap_ns = capsys.readouterr()
+    assert open_count == 1
+    assert cap_ns.err == ""
+    hits_exp = json.loads(cap_ns.out)
+    assert hits_exp and "explain" in hits_exp[0]
+    assert {"fts", "vec", "rrf", "fts_weight"} <= set(hits_exp[0]["explain"])
+
+
+def test_cli_models_active_flag_and_fts_only_model_mismatch(tmp_path, monkeypatch, capsys):
+    corpus = tmp_path / "vault"
+    (corpus / "memory").mkdir(parents=True)
+    (corpus / "memory" / "2026-12-02.md").write_text("# Go Notes\nGo CI setup in München.\n", encoding="utf-8")
+
+    # --model flag updates active marker in `mboost models --json`
+    cli.main(["models", "--model", "ruri-v3-30m", "--root", str(corpus), "--json"])
+    mod = json.loads(capsys.readouterr().out)
+    assert mod["default_model"] == "multilingual-e5-small"
+    assert mod["active_model"] == "ruri-v3-30m"
+    by_key = {m["key"]: m for m in mod["models"]}
+    assert by_key["ruri-v3-30m"]["active"] is True and by_key["ruri-v3-30m"]["default"] is False
+    assert by_key["multilingual-e5-small"]["default"] is True and by_key["multilingual-e5-small"]["active"] is False
+
+    # Build index with dummy 4d spec, then verify --fts-only succeeds even when active model differs
+    _patch_offline_embeddings(monkeypatch, corpus / ".mboost" / "model-cache")
+    cli.main(["index", "--root", str(corpus)])
+    capsys.readouterr()
+
+    monkeypatch.setattr(config, "active_model_spec", lambda key=None: config.get_model_specs()["ruri-v3-30m"])
+    cli.main(["search", "Go", "--fts-only", "--json", "--root", str(corpus)])
+    hits = json.loads(capsys.readouterr().out)
+    assert hits and hits[0]["path"] == "memory/2026-12-02.md"
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["search", "Go", "--root", str(corpus)])
+    assert exc.value.code == 1
+    assert "model/dim" in capsys.readouterr().err
 

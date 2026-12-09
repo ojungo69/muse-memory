@@ -1,4 +1,4 @@
-"""CLI entry point: index / search / lint / lint-ack / status + `--out` read-only corpus guard."""
+"""CLI entry point: index / search / models / lint / lint-ack / status + `--out` read-only corpus guard."""
 from __future__ import annotations
 
 import argparse
@@ -104,16 +104,16 @@ def cmd_search(args, cfg: config.AppConfig) -> None:
         except ValueError:
             _die(f"Invalid --since date (expected YYYY-MM-DD): {since_val}", 2)
     try:
-        if notice := db.format_staleness_notice(db.inspect_index_status(cfg=cfg, db_path=db_path, check_fts=False)):
-            print(notice + ("" if args.json else "\n"), file=sys.stderr if args.json else sys.stdout)
-    except OSError:
-        pass
-    except (sqlite3.OperationalError, ValueError) as exc:
-        if not args.fts_only:
-            _die(f"search error: {exc}", 1)
-    try:
         conn = db.open_db(db_path)
         try:
+            db.require_current_schema(conn, spec=cfg.model_spec, check_model=not args.fts_only)
+            if not args.no_stale_check:
+                try:
+                    st = db.inspect_staleness(conn, cfg=cfg, db_path=db_path)
+                    if notice := db.format_staleness_notice(st):
+                        print(notice + ("" if args.json else "\n"), file=sys.stderr if args.json else sys.stdout)
+                except OSError:
+                    pass
             results = search.hybrid_search(
                 conn,
                 args.query,
@@ -121,11 +121,13 @@ def cmd_search(args, cfg: config.AppConfig) -> None:
                 fts_only=args.fts_only,
                 since=since_val,
                 path_filter=args.path,
+                explain=args.explain,
                 cfg=cfg,
+                _schema_checked=True,
             )
         finally:
             conn.close()
-    except (sqlite3.OperationalError, ValueError) as exc:
+    except (sqlite3.Error, ValueError) as exc:
         _die(f"search error: {exc}", 1)
 
     if args.json:
@@ -135,18 +137,102 @@ def cmd_search(args, cfg: config.AppConfig) -> None:
     else:
         for i, r in enumerate(results, start=1):
             snip = re.sub(r"\s+", " ", r["text"]).strip()
+            exp_line = ""
+            if args.explain and (ex := r.get("explain")):
+                fr = f"#{ex['fts_rank']}" if ex["fts_rank"] is not None else "-"
+                vr = f"#{ex['vec_rank']}" if ex["vec_rank"] is not None else "-"
+                vs = f"{ex['vec_sim']:.4f}" if ex["vec_sim"] is not None else "-"
+                exp_line = (
+                    f"   explain: rrf={ex['rrf']:.4f} "
+                    f"(fts={ex['fts']:.4f} [{fr}, bm25={ex['fts_bm25']:.2f}, w={ex['fts_weight']:.2f}]"
+                    f" + vec={ex['vec']:.4f} [{vr}, cos={vs}])\n"
+                )
             print(
                 f"## {i}. {r['path']}:{r['start_line']}  [{r['heading']}]  (score {r['score']:.4f})\n"
+                f"{exp_line}"
                 f"{snip[:220] + '…' if len(snip) > 220 else snip}\n"
             )
+
+
+def cmd_models(args, cfg: config.AppConfig) -> None:
+    from . import embeddings
+
+    specs = config.get_model_specs()
+    items = []
+    for key, sp in specs.items():
+        _mdir, onnx_p, tok_p = embeddings.model_cache_paths(sp, cfg=cfg)
+        missing = [p.name for p in (onnx_p, tok_p) if not (p.is_file() and p.stat().st_size > 0)]
+        size_bytes = 0
+        for p in (onnx_p, tok_p):
+            with contextlib.suppress(OSError):
+                if p.is_file():
+                    size_bytes += p.stat().st_size
+        items.append({
+            "key": sp.key,
+            "name": sp.name,
+            "repo_id": sp.repo_id,
+            "onnx_file": sp.onnx_file,
+            "tokenizer_file": sp.tokenizer_file,
+            "dim": sp.dim,
+            "max_length": sp.max_length,
+            "pooling": sp.pooling,
+            "query_prefix": sp.query_prefix,
+            "passage_prefix": sp.passage_prefix,
+            "languages": sp.languages,
+            "approx_size_mb": sp.approx_size_mb,
+            "license": sp.license,
+            "default": key == config.DEFAULT_MODEL,
+            "active": key == cfg.model_key,
+            "cached": not missing,
+            "cache_size_bytes": size_bytes,
+            "missing": missing,
+        })
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "default_model": config.DEFAULT_MODEL,
+                    "active_model": cfg.model_key,
+                    "cache_dir": str(cfg.model_cache),
+                    "models": items,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+
+    print(f"# muse-memory models (active: {cfg.model_key}, cache: {cfg.model_cache})")
+    for it in items:
+        tags = (["default"] if it["default"] else []) + (["active"] if it["active"] else [])
+        tag_s = f" [{', '.join(tags)}]" if tags else ""
+        cache_s = (
+            f"cached ({it['cache_size_bytes'] / (1024 * 1024):.1f} MiB)"
+            if it["cached"]
+            else "not downloaded"
+        )
+        size_s = f"~{it['approx_size_mb']} MiB" if it["approx_size_mb"] else "n/a"
+        print(f"- {it['key']}{tag_s} — {it['name']}")
+        print(
+            f"  {it['dim']}d | max_len={it['max_length']} | pool={it['pooling']} | "
+            f"{size_s} | {it['license'] or 'n/a'} | {it['languages'] or 'n/a'} | {cache_s}"
+        )
 
 
 def cmd_lint(args, cfg: config.AppConfig) -> None:
     from . import lint
 
+    today_val = None
+    if args.today is not None:
+        try:
+            today_val = datetime.date.fromisoformat(args.today.strip())
+        except ValueError:
+            _die(f"Invalid --today date (expected YYYY-MM-DD): {args.today}", 2)
     try:
         data = lint.collect_lint(
             cfg=cfg,
+            today=today_val,
             ack_file=None if args.no_ack else cfg.lint_ack_file,
             no_ack=args.no_ack,
             heuristics=args.heuristics,
@@ -302,7 +388,7 @@ def cmd_status(args, cfg: config.AppConfig) -> None:
         )
         return
 
-    print(f"# memory-boost status ({today.isoformat()})")
+    print(f"# muse-memory status ({today.isoformat()})")
     print(f"corpus: {len(files)} files ({total_bytes / 1024:.1f} KiB, read-only, root={cfg.root})")
     if idx_err:
         print(f"index: ERROR ({idx_err})")
@@ -348,13 +434,19 @@ def _add_common_config_args(parser: argparse.ArgumentParser, *, suppress_default
     parser.add_argument("--memory-file", default=d, metavar="FILE", help="Optional top-level summary file (default: <root>/MEMORY.md)")
     parser.add_argument("--data-dir", default=d, metavar="DIR", help="Tool storage directory (default: <root>/.mboost)")
     parser.add_argument("--exclude", action="append", default=d, metavar="DIR", help="Top-level directory name to exclude (repeatable)")
-    parser.add_argument("--model", default=d, metavar="KEY", help="Embedding model key (default: static-embedding-japanese)")
+    model_keys = ", ".join(config.get_model_specs())
+    parser.add_argument(
+        "--model",
+        default=d,
+        metavar="KEY",
+        help=f"Embedding model key (default: {config.DEFAULT_MODEL}; available: {model_keys})",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="mboost",
-        description="Read-only offline SQLite hybrid search (FTS5 + local ONNX) and freshness lint for Markdown memories.",
+        description="muse-memory: Read-only offline multilingual SQLite hybrid search (dual FTS5 + local ONNX) and freshness lint for Markdown memories.",
     )
     _add_common_config_args(ap, suppress_defaults=False)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -364,19 +456,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_idx.add_argument("--full", action="store_true", help="Rebuild the index from scratch via atomic staging")
     p_idx.set_defaults(func=cmd_index)
 
-    p_srch = sub.add_parser("search", help="Hybrid search (FTS5 trigram + 1-2 char IDF + numpy embeddings)")
+    p_srch = sub.add_parser("search", help="Hybrid search (dual FTS5 + script-aware IDF + numpy embeddings)")
     _add_common_config_args(p_srch, suppress_defaults=True)
     p_srch.add_argument("query")
     p_srch.add_argument("--limit", type=int, default=5, help="Max results to return (default: 5)")
     p_srch.add_argument("--fts-only", action="store_true", help="Lexical-only search without loading ONNX/numpy")
     p_srch.add_argument("--since", default=None, metavar="YYYY-MM-DD", help="Only return chunks dated on or after YYYY-MM-DD")
     p_srch.add_argument("--path", default=None, metavar="SUBSTR", help="Only return chunks whose relative path contains SUBSTR")
+    p_srch.add_argument("--explain", action="store_true", help="Include per-result lexical/vector/RRF score breakdown")
+    p_srch.add_argument("--no-stale-check", action="store_true", help="Skip corpus file stat() staleness check before searching")
     p_srch.add_argument("--json", action="store_true", help="Output search results as JSON")
     p_srch.set_defaults(func=cmd_search)
+
+    p_mod = sub.add_parser("models", help="List built-in embedding model presets and local cache status")
+    _add_common_config_args(p_mod, suppress_defaults=True)
+    p_mod.add_argument("--json", action="store_true", help="Output model presets as JSON")
+    p_mod.set_defaults(func=cmd_models)
 
     p_lint = sub.add_parser("lint", help="Freshness lint (default: ⏳ OPEN / ✅ DONE conventions)")
     _add_common_config_args(p_lint, suppress_defaults=True)
     p_lint.add_argument("--out", default=None, help="Write report atomically to a file outside the read-only corpus")
+    p_lint.add_argument("--today", default=None, metavar="YYYY-MM-DD", help="Override local calendar date (YYYY-MM-DD) for deterministic checks")
     p_lint.add_argument("--only-action", action="store_true", help="Return only actionable items")
     p_lint.add_argument("--only-open", action="store_true", help="Return only explicit ⏳ OPEN items")
     p_lint.add_argument("--heuristics", action="store_true", help="Include legacy date+pending heuristics and 30d stale scan")

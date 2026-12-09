@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI wrapper for memory-boost (supports `python memory_boost.py ...`)."""
+"""CLI wrapper for muse-memory (supports `python memory_boost.py ...`)."""
 from __future__ import annotations
 
 import sys

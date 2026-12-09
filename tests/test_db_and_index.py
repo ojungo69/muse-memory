@@ -242,3 +242,101 @@ def test_index_respects_config_max_chunk_chars_and_status_limits(tmp_path, monke
     assert over_st["over_chunk_limit"] is True
     assert over_st["fts_ok"] is True
 
+
+def test_schema_v2_to_v3_auto_rebuild_and_dual_fts_integrity(tmp_path):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-02.md"
+    f1.write_text("# Go CI\nCafé in München and AI회의 notes.\n", encoding="utf-8")
+    db_path = tmp_path / "index.db"
+    spec = _dummy_spec(8)
+    embed_fn, _ = _dummy_embed(8)
+
+    # Create a schema v2 database (chunks + chunks_fts only, no chunks_fts_words)
+    c = sqlite3.connect(db_path)
+    c.executescript(
+        "CREATE TABLE index_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "CREATE TABLE files(path TEXT PRIMARY KEY, mtime REAL, size INTEGER);"
+        "CREATE TABLE chunks(id INTEGER PRIMARY KEY, path TEXT NOT NULL, heading TEXT NOT NULL,"
+        " heading_path TEXT NOT NULL DEFAULT '', doc_date TEXT NOT NULL DEFAULT '', start_line INTEGER NOT NULL,"
+        " meta TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, embedding BLOB NOT NULL);"
+        "CREATE VIRTUAL TABLE chunks_fts USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='trigram');"
+        "INSERT INTO index_meta VALUES ('schema_version', '2'), ('model_name', 'example/dummy'), ('dim', '8');"
+    )
+    c.commit()
+    with pytest.raises(db.IndexSchemaError, match="schema version mismatch"):
+        db.require_current_schema(c, spec=spec, check_model=True)
+    c.close()
+
+    # Incremental index_files detects v2 mismatch and auto-rebuilds to v3 with dual FTS5
+    res = db.index_files(full=False, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    assert res["total_chunks"] == 1
+    st = db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)
+    assert st["schema_version"] == 3
+    assert st["fts_ok"] is True
+
+    # Corrupt ONLY chunks_fts_words by dropping a row from it while leaving chunks_fts intact
+    conn = db.open_db(db_path, write=True)
+    cid, meta_s, text_s = conn.execute("SELECT id, meta, text FROM chunks LIMIT 1").fetchone()
+    conn.execute("INSERT INTO chunks_fts_words(chunks_fts_words, rowid, meta, text) VALUES('delete', ?, ?, ?)", (cid, meta_s, text_s))
+    conn.commit()
+    conn.close()
+    st_bad = db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)
+    assert st_bad["fts_ok"] is False
+
+
+def test_inspect_staleness_lightweight(tmp_path):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-01.md"
+    f2 = mem / "2026-12-02.md"
+    f1.write_text("# Note 1\nBody 1\n", encoding="utf-8")
+    f2.write_text("# Note 2\nBody 2\n", encoding="utf-8")
+    db_path = tmp_path / "index.db"
+    spec = _dummy_spec(8)
+    embed_fn, _ = _dummy_embed(8)
+    db.index_files(full=True, db_path=db_path, files=[f1, f2], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+
+    conn = db.open_db(db_path)
+    try:
+        st_fresh = db.inspect_staleness(conn, db_path=db_path, files=[f1, f2], root=root)
+        assert st_fresh["stale_files"] == [] and st_fresh["deleted_files"] == []
+        assert db.format_staleness_notice(st_fresh) is None
+
+        f1.write_text("# Note 1\nUpdated body\n", encoding="utf-8")
+        st_mod = db.inspect_staleness(conn, db_path=db_path, files=[f1], root=root)
+        assert st_mod["stale_files"] == ["memory/2026-12-01.md"]
+        assert st_mod["deleted_files"] == ["memory/2026-12-02.md"]
+        assert "1 modified / 1 deleted" in (db.format_staleness_notice(st_mod) or "")
+    finally:
+        conn.close()
+
+
+def test_dual_fts_incremental_update_and_delete_stay_in_sync(tmp_path):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-01.md"
+    f1.write_text("# OldTopic\nCafé München original note.\n", encoding="utf-8")
+    db_path = tmp_path / "index.db"
+    spec = _dummy_spec(8)
+    embed_fn, _ = _dummy_embed(8)
+
+    db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    f1.write_text("# NewTopic\nGo CI updated note.\n", encoding="utf-8")
+    st_f = f1.stat()
+    os.utime(f1, (st_f.st_atime, st_f.st_mtime + 2))
+    db.index_files(full=False, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+
+    conn = db.open_db(db_path)
+    try:
+        # Old tokens removed from both FTS5 tables; new tokens present
+        assert conn.execute("SELECT rowid FROM chunks_fts_words WHERE chunks_fts_words MATCH '\"munchen\"'").fetchall() == []
+        assert conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH '\"OldTopic\"'").fetchall() == []
+        assert len(conn.execute("SELECT rowid FROM chunks_fts_words WHERE chunks_fts_words MATCH '\"Go\"'").fetchall()) == 1
+    finally:
+        conn.close()
+    assert db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)["fts_ok"] is True
+

@@ -291,12 +291,23 @@ def _is_task_heading(line: str) -> bool:
     return marked and bool(re.sub(r"[\W_]+", "", rem))
 
 
+_LINE_SPLIT_TIERS = (
+    ("。", ". ", "! ", "? ", "！", "？"),
+    ("; ", "、", ", "),
+    (" ",),
+)
+
+
 def _split_long_line(line: str, max_chars: int) -> list[str]:
     pieces, pos, n, min_cut = [], 0, len(line), int(max_chars * 0.75)
     while pos < n:
         end = min(n, pos + max_chars)
-        if end < n and (cut := max(line[pos + min_cut : end].rfind(s) for s in ("。", ". ", "、", " "))) != -1:
-            end = pos + min_cut + cut + 1
+        if end < n:
+            window = line[pos + min_cut : end]
+            for seps in _LINE_SPLIT_TIERS:
+                if (cut := max(window.rfind(s) for s in seps)) != -1:
+                    end = pos + min_cut + cut + 1
+                    break
         if piece := line[pos:end].strip():
             pieces.append(piece)
         pos = end

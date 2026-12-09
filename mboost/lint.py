@@ -255,7 +255,7 @@ def render_lint_report(data: dict, *, only_action: bool = False, only_open: bool
     stale = [] if only_open else data.get("stale", [])
     selected = _select_items(data, only_action=only_action, only_open=only_open)
     out = [
-        f"# memory-boost lint report ({today.isoformat()} / mode={mode})",
+        f"# muse-memory lint report ({today.isoformat()} / mode={mode})",
         "",
         f"- ⏳ OPEN overdue / due today: {sum(1 for c in cands if c.get('kind') in ('open_overdue', 'open_today'))}",
         f"- ⏳ OPEN no deadline: {sum(1 for c in cands if c.get('kind') == 'open_no_deadline')}",

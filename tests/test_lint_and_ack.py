@@ -124,7 +124,7 @@ def test_lint_markdown_variants_and_english_report_rendering(tmp_path):
     assert len(data["candidates"]) == 2
     assert all(c["heading_path"] == "Real Heading" for c in data["candidates"])
     md = lint.render_lint_report(data)
-    assert "# memory-boost lint report (2026-12-08 / mode=conventions)" in md
+    assert "# muse-memory lint report (2026-12-08 / mode=conventions)" in md
     assert "## 1. ⏳ OPEN — Overdue / Due Today" in md
     assert "Bold checkbox task" in md
     md_act = lint.render_lint_report(data, only_action=True)

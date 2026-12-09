@@ -3,20 +3,23 @@ requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "memory-boost"
-version = "0.1.0"
-description = "Read-only offline SQLite hybrid search (FTS5 + local ONNX embeddings) and freshness lint for Markdown memory corpora."
+name = "muse-memory"
+version = "0.2.0"
+description = "Read-only offline multilingual SQLite hybrid search (dual FTS5 + local ONNX embeddings) and freshness lint for Markdown memory corpora."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
-    { name = "memory-boost contributors" },
+    { name = "muse-memory contributors" },
 ]
 keywords = [
     "markdown",
     "search",
     "hybrid-search",
+    "multilingual",
+    "local-first",
+    "obsidian",
     "sqlite",
     "fts5",
     "onnx",
@@ -24,8 +27,8 @@ keywords = [
     "lint",
     "memory",
     "rag",
-    "japanese",
     "cjk",
+    "japanese",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -53,6 +56,7 @@ dev = [
 
 [project.scripts]
 mboost = "mboost.cli:main"
+muse-memory = "mboost.cli:main"
 memory-boost = "mboost.cli:main"
 
 [tool.setuptools.packages.find]

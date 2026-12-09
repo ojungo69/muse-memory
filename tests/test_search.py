@@ -65,11 +65,11 @@ def test_always_on_cjk_short_and_mixed_queries(tmp_path):
         assert r_tax and r_tax[0]["path"] == "memory/2026-12-01.md"
 
         # Mixed-script boundary rescue: "AI会議" extracts ["ai", "会議"] as short_terms
-        phrases, shorts, _ = search._parse_query("AI会議")
+        phrases, _, shorts, _ = search._parse_query("AI会議")
         assert "ai" in shorts and "会議" in shorts and "AI会議" in phrases
 
         # Pure Japanese phrase must NOT be mechanically segmented
-        _, shorts_jp, _ = search._parse_query("青葉電機の会議日程")
+        _, _, shorts_jp, _ = search._parse_query("青葉電機の会議日程")
         assert shorts_jp == []
     finally:
         conn.close()
@@ -214,6 +214,217 @@ def test_empty_index_short_circuits_and_invalid_since_raises(tmp_path):
         assert search.hybrid_search(conn, "Aurora", spec=spec, embed_fn=boom) == []
         with pytest.raises(ValueError):
             search.hybrid_search(conn, "Aurora", since="not-a-date", spec=spec, embed_fn=boom)
+    finally:
+        conn.close()
+
+
+def test_english_short_terms_word_boundaries_and_stopwords(tmp_path):
+    docs = {
+        "memory/2026-12-01.md": "# Decoy\nWaiting on main daily email details inside container; going through algorithm decision specific project prefix.\n",
+        "memory/2026-12-02.md": "# Stopword Heavy\nWritten in a note in a log of a sprint on a Tuesday in a folder.\n",
+        "memory/2026-12-03.md": "# Go Service\nMigrated the Aurora CLI utility to Go 1.23.\n",
+        "memory/2026-12-04.md": "# CI Pipeline\nAutomated CI checks run offline on every pull request.\n",
+        "memory/2026-12-05.md": "# AI Assistant\nBuilt an offline AI assistant for local Markdown notes.\n",
+    }
+    db_path, spec, _ = _setup_corpus(tmp_path, docs)
+    conn = db.open_db(db_path)
+    try:
+        # Short English terms match exact word boundaries and never substring decoys
+        r_ai = search.hybrid_search(conn, "AI", fts_only=True, spec=spec)
+        assert [r["path"] for r in r_ai] == ["memory/2026-12-05.md"]
+
+        r_go = search.hybrid_search(conn, "Go", fts_only=True, spec=spec)
+        assert [r["path"] for r in r_go] == ["memory/2026-12-03.md"]
+
+        r_ci = search.hybrid_search(conn, "CI", fts_only=True, spec=spec)
+        assert [r["path"] for r in r_ci] == ["memory/2026-12-04.md"]
+
+        # Mixed query with English stopwords ignores stopword noise and puts Go doc at #1
+        r_mix = search.hybrid_search(conn, "Go in a CLI", fts_only=True, spec=spec)
+        assert r_mix and r_mix[0]["path"] == "memory/2026-12-03.md"
+        assert "memory/2026-12-02.md" not in {r["path"] for r in r_mix}
+
+        # Stopword-only query still succeeds cleanly via chunks_fts_words
+        r_stop = search.hybrid_search(conn, "in", fts_only=True, spec=spec)
+        assert any(r["path"] == "memory/2026-12-02.md" for r in r_stop)
+    finally:
+        conn.close()
+
+
+def test_latin_non_shattering_identifier_diacritics_hangul_and_punctuation(tmp_path):
+    docs = {
+        "memory/2026-12-01.md": "# Docs\nProject documentation for oauth_token rotation and utf-8 v2.0 c++ build.\n",
+        "memory/2026-12-02.md": "# Config\nServer configuration checklist for Aurora API and Go runtime.\n",
+        "memory/2026-12-03.md": "# Berlin Only\nVisited Berlin office for quarterly planning.\n",
+        "memory/2026-12-04.md": "# Berlin Café\nReviewed multilingual résumé templates at a Berlin café near München.\n",
+        "memory/2026-12-05.md": "# Seoul Notes\nAI회의록 정리 및 검색 품질 검토.\n",
+        "memory/2026-12-06.md": "# Decoy\nWaiting on main daily email details.\n",
+    }
+    db_path, spec, _ = _setup_corpus(tmp_path, docs)
+    conn = db.open_db(db_path)
+    try:
+        # Latin token is NOT shattered into 3-char fragments ("configuration" must not match "documentation")
+        r_cfg = search.hybrid_search(conn, "configuration", fts_only=True, spec=spec)
+        assert [r["path"] for r in r_cfg] == ["memory/2026-12-02.md"]
+
+        # Whole-token Latin trigram still finds identifier substrings ("auth" -> "oauth_token")
+        r_auth = search.hybrid_search(conn, "auth", fts_only=True, spec=spec)
+        assert [r["path"] for r in r_auth] == ["memory/2026-12-01.md"]
+
+        # Multi-word diacritic query ranks "Berlin café" above "Berlin" alone
+        r_cafe = search.hybrid_search(conn, "Berlin cafe", fts_only=True, spec=spec)
+        assert r_cafe and r_cafe[0]["path"] == "memory/2026-12-04.md"
+
+        r_mun = search.hybrid_search(conn, "munchen resume", fts_only=True, spec=spec)
+        assert [r["path"] for r in r_mun] == ["memory/2026-12-04.md"]
+
+        # Hangul mixed-script splits "AI회의" -> ["ai", "회의"] without false "waiting" match
+        _, _, shorts_ko, _ = search._parse_query("AI회의")
+        assert "ai" in shorts_ko and "회의" in shorts_ko
+        r_ko = search.hybrid_search(conn, "AI회의", fts_only=True, spec=spec)
+        assert [r["path"] for r in r_ko] == ["memory/2026-12-05.md"]
+
+        # Surrounding punctuation trimmed while inner punctuation (v2.0, utf-8, c++) preserved
+        assert search.hybrid_search(conn, "API?", fts_only=True, spec=spec)[0]["path"] == "memory/2026-12-02.md"
+        assert search.hybrid_search(conn, "Go,", fts_only=True, spec=spec)[0]["path"] == "memory/2026-12-02.md"
+        assert search.hybrid_search(conn, "v2.0", fts_only=True, spec=spec)[0]["path"] == "memory/2026-12-01.md"
+        assert search.hybrid_search(conn, "utf-8", fts_only=True, spec=spec)[0]["path"] == "memory/2026-12-01.md"
+        assert search.hybrid_search(conn, "c++", fts_only=True, spec=spec)[0]["path"] == "memory/2026-12-01.md"
+    finally:
+        conn.close()
+
+
+def test_nfkc_fallback_guard_avoids_full_scan_on_pure_ascii_miss(tmp_path, monkeypatch):
+    docs = {f"memory/2026-12-{i:02d}.md": f"# Note {i}\nPure ASCII technical log entry number {i}.\n" for i in range(1, 15)}
+    db_path, spec, _ = _setup_corpus(tmp_path, docs)
+    conn = db.open_db(db_path)
+    try:
+        real_fold = search._fold
+        folded_inputs: list[str | None] = []
+
+        def spy_fold(text):
+            folded_inputs.append(text)
+            return real_fold(text)
+
+        monkeypatch.setattr(search, "_fold", spy_fold)
+        assert search.hybrid_search(conn, "zxqwerty", fts_only=True, spec=spec) == []
+        # None of the 14 pure-ASCII chunk bodies should be pulled and NFKC-folded in Python
+        assert not any(t and "technical log entry" in t for t in folded_inputs)
+    finally:
+        conn.close()
+
+
+def test_rrf_paraphrase_resilience_and_explain_breakdown(tmp_path):
+    docs = {
+        "memory/2026-12-01.md": "# Paraphrase Target\nQuarterly billing reconciliation finished with finance.\n",
+        "memory/2026-12-02.md": "# Weak Lexical Noise\nGeneral weekly checklist notes with unrelated details.\n",
+    }
+    vec_map = {
+        "Quarterly billing": [1.0, 0.0, 0.0, 0.0],  # Vec #1, cosine ~1.0
+        "Weak Lexical Noise": [0.15, 0.98, 0.0, 0.0],  # Low cosine (~0.15), Vec rank #14
+    }
+    # 12 closer semantic neighbors without the noisy lexical token
+    for i in range(3, 15):
+        key = f"Neighbor {i:02d}"
+        docs[f"memory/2026-12-{i:02d}.md"] = f"# {key}\nGeneral sprint summary {i}.\n"
+        c = 0.65 - (i - 3) * 0.03
+        vec_map[key] = [c, (1.0 - c * c) ** 0.5, 0.0, 0.0]
+    # 8 additional low-cosine docs containing "checklist" so its BM25 IDF stays low
+    for i in range(15, 23):
+        key = f"Archive {i:02d}"
+        docs[f"memory/2026-12-{i:02d}.md"] = f"# {key}\nRoutine checklist log {i}.\n"
+        vec_map[key] = [0.05, 0.99, 0.0, 0.0]
+
+    db_path, spec, _ = _setup_corpus(tmp_path, docs, vec_map=vec_map)
+    conn = db.open_db(db_path)
+    try:
+        q_emb = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        # Weak Lexical Noise is FTS #1 (low-IDF "checklist" among 5 query terms) with low cosine (0.15, Vec #14),
+        # while Paraphrase Target has 0 lexical overlap and cosine 1.0 (Vec #1).
+        # With P4 RRF tuning (HYBRID_FTS_BASE=0.35, HYBRID_REL_VEC_MIX=0.25), Paraphrase Target wins #1.
+        res = search.hybrid_search(
+            conn,
+            "invoice settlement approval status checklist",
+            limit=10,
+            spec=spec,
+            query_emb=q_emb,
+            explain=True,
+        )
+        assert res and res[0]["path"] == "memory/2026-12-01.md"
+        ex = res[0]["explain"]
+        assert {"fts", "vec", "rrf", "fts_weight", "fts_bm25", "fts_rank", "vec_sim", "vec_rank"} <= set(ex)
+        assert ex["fts"] == 0.0 and ex["fts_rank"] is None
+        assert ex["vec_rank"] == 1 and ex["vec_sim"] >= 0.99
+        assert ex["fts_weight"] < 1.0
+        assert abs(ex["rrf"] - round(ex["fts"] + ex["vec"], 6)) < 1e-6
+
+        weak_hit = next((r for r in res if r["path"] == "memory/2026-12-02.md"), None)
+        assert weak_hit is not None
+        assert weak_hit["explain"]["fts"] > 0.0
+        assert res[0]["score"] > weak_hit["score"]
+
+        # explain=False omits the explain key
+        res_plain = search.hybrid_search(conn, "invoice settlement approval status checklist", spec=spec, query_emb=q_emb)
+        assert "explain" not in res_plain[0]
+    finally:
+        conn.close()
+
+
+def test_mixed_script_word_boundary_no_substring_leak(tmp_path):
+    docs = {
+        "memory/2026-12-01.md": "# Decoy\nWaiting on main daily email detail container.\n",
+        "memory/2026-12-02.md": "# AI Notes\nAI agent architecture review.\n",
+        "memory/2026-12-03.md": "# AI会議\nAI会議の議事録フォーマット。\n",
+    }
+    db_path, spec, _ = _setup_corpus(tmp_path, docs)
+    conn = db.open_db(db_path)
+    try:
+        hits = search.hybrid_search(conn, "AI会議", fts_only=True, spec=spec)
+        paths = [h["path"] for h in hits]
+        assert paths[0] == "memory/2026-12-03.md"
+        assert "memory/2026-12-02.md" in paths
+        assert "memory/2026-12-01.md" not in paths
+    finally:
+        conn.close()
+
+
+def test_unspaced_sea_script_korean_compound_and_punct_only(tmp_path):
+    tri, words, shorts, _ = search._parse_query("ประเทศไทย")
+    assert "ประเทศไทย" in tri and len(tri) > 1 and words == [] and shorts == []
+
+    docs = {
+        "memory/2026-12-01.md": "# 정기 회의\n매주 정기 회의 안건 정리.\n",
+        "memory/2026-12-02.md": "# 복합어\nAI회의록 검토 완료.\n",
+    }
+    db_path, spec, _ = _setup_corpus(tmp_path, docs)
+    conn = db.open_db(db_path)
+    try:
+        r_ko = search.hybrid_search(conn, "회의", fts_only=True, spec=spec)
+        assert {r["path"] for r in r_ko} == {"memory/2026-12-01.md", "memory/2026-12-02.md"}
+        assert search.hybrid_search(conn, "??? ... !!!", fts_only=True, spec=spec) == []
+    finally:
+        conn.close()
+
+
+def test_vec_search_preallocated_skips_corrupt_blobs_and_filters(tmp_path):
+    docs = {
+        "memory/2026-12-01.md": "# A\nAlpha note.\n",
+        "memory/2026-12-02.md": "# B\nBeta note.\n",
+    }
+    vec_map = {"Alpha": [1.0, 0.0, 0.0, 0.0], "Beta": [0.0, 1.0, 0.0, 0.0]}
+    db_path, spec, _ = _setup_corpus(tmp_path, docs, vec_map=vec_map)
+    conn = db.open_db(db_path, write=True)
+    try:
+        # Insert a corrupt short embedding blob directly to verify _vec_search skips it cleanly
+        conn.execute(
+            "INSERT INTO chunks(path, heading, heading_path, doc_date, start_line, meta, text, embedding) "
+            "VALUES ('memory/2026-12-03.md', 'Bad', 'Bad', '2026-12-03', 1, '[bad]', 'Bad blob', ?)",
+            (b"tiny",),
+        )
+        conn.commit()
+        hits = search._vec_search(conn, np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32), pool=5, since_str=None, allowed_ids=None)
+        assert len(hits) == 2
+        assert hits[0][1] > hits[1][1]
     finally:
         conn.close()
 

@@ -17,8 +17,8 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-SCHEMA_VERSION = 2
-DEFAULT_MODEL = "static-embedding-japanese"
+SCHEMA_VERSION = 3
+DEFAULT_MODEL = "multilingual-e5-small"
 DEFAULT_MAX_CHUNK_CHARS = 1200
 MAX_CHUNK_CHARS = DEFAULT_MAX_CHUNK_CHARS
 MAX_EMBED_META_CHARS = 240
@@ -40,6 +40,10 @@ class ModelSpec:
     query_prefix: str = ""
     passage_prefix: str = ""
     batch_size: int = 32
+    pooling: str = "mean"
+    languages: str = ""
+    approx_size_mb: int = 0
+    license: str = ""
 
 
 def select_static_onnx_variant() -> str:
@@ -56,6 +60,36 @@ def select_static_onnx_variant() -> str:
 
 def get_model_specs() -> dict[str, ModelSpec]:
     return {
+        "multilingual-e5-small": ModelSpec(
+            "multilingual-e5-small",
+            "intfloat/multilingual-e5-small",
+            "intfloat/multilingual-e5-small",
+            "onnx/model_qint8_avx512_vnni.onnx",
+            "tokenizer.json",
+            dim=384,
+            max_length=512,
+            query_prefix="query: ",
+            passage_prefix="passage: ",
+            batch_size=16,
+            pooling="mean",
+            languages="100 languages",
+            approx_size_mb=129,
+            license="MIT",
+        ),
+        "static-multilingual": ModelSpec(
+            "static-multilingual",
+            "sentence-transformers/static-similarity-mrl-multilingual-v1",
+            "sentence-transformers/static-similarity-mrl-multilingual-v1",
+            "onnx/model_int8.onnx",
+            "0_StaticEmbedding/tokenizer.json",
+            dim=512,
+            max_length=512,
+            batch_size=64,
+            pooling="mean",
+            languages="50+ languages (fast CPU)",
+            approx_size_mb=106,
+            license="Apache-2.0",
+        ),
         "static-embedding-japanese": ModelSpec(
             "static-embedding-japanese",
             "hotchpotch/static-embedding-japanese",
@@ -65,6 +99,10 @@ def get_model_specs() -> dict[str, ModelSpec]:
             dim=512,
             max_length=512,
             batch_size=64,
+            pooling="mean",
+            languages="JA, EN (ultra-fast CPU)",
+            approx_size_mb=34,
+            license="MIT",
         ),
         "ruri-v3-30m": ModelSpec(
             "ruri-v3-30m",
@@ -77,6 +115,10 @@ def get_model_specs() -> dict[str, ModelSpec]:
             query_prefix="検索クエリ: ",
             passage_prefix="検索文書: ",
             batch_size=8,
+            pooling="mean",
+            languages="JA (deep paraphrase)",
+            approx_size_mb=42,
+            license="Apache-2.0",
         ),
     }
 

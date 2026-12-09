@@ -154,6 +154,13 @@ def test_long_line_splitting_and_embed_meta_cap(tmp_path):
     assert len(chunks) >= 3
     assert all(len(c["text"]) <= 120 for c in chunks)
 
+    # English/European sentence punctuation (! ? ; ,) breaks cleanly at boundaries
+    en_line = "Aurora Notes runs offline! Does CI verify multilingual search? Yes; diacritics, Go, and CJK all work! " * 4
+    en_pieces = chunking._split_long_line(en_line.strip(), 110)
+    assert len(en_pieces) >= 4
+    assert all(len(p) <= 110 for p in en_pieces)
+    assert any(p.endswith(("!", "?", ";", ",")) for p in en_pieces[:-1])
+
     long_meta = chunking.format_chunk_meta(
         "memory/very/long/path/2026-11-25.md",
         "H1 > " + "長い見出し" * 40,

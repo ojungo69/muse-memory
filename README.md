@@ -1,13 +1,13 @@
-# memory-boost
+# muse-memory
 
 **English** | [日本語](README.ja.md)
 
-A lightweight, **read-only**, offline-first CLI toolkit that adds **SQLite hybrid search (FTS5 trigram + always-on 1–2 char IDF + local ONNX embeddings)** and **convention-first freshness linting** to file-based Markdown memories (personal knowledge bases, daily logs, Obsidian vaults, or coding-agent memory folders).
+A lightweight, **read-only**, offline-first CLI toolkit that adds **multilingual SQLite hybrid search (dual FTS5 + script-aware IDF + local ONNX embeddings)** and **convention-first freshness linting** to file-based Markdown memories (personal knowledge bases, daily logs, Obsidian vaults, or coding-agent memory folders).
 
 - **Strictly read-only on source files**: Your Markdown files remain the single source of truth and are never modified. All generated state (`index.db`, `lint-ack.json`, `model-cache/`) lives inside a tool-owned directory (`.mboost/` by default).
-- **Single SQLite file, zero daemons**: Stores raw chunks, normalized float32 embedding BLOBs (scored via in-memory NumPy dot product), external-content FTS5 `trigram`, and a query embedding cache in one SQLite database—no background services, no external vector DB, and no native SQLite extension loading required.
+- **Multilingual (100+ languages) out of the box**: Defaults to `intfloat/multilingual-e5-small` (MIT ONNX, 100 languages) paired with dual external-content FTS5 (`unicode61 remove_diacritics 2` + `trigram`) for accurate retrieval across English, accented European languages, Japanese, Chinese, Korean, and mixed-script notes without heavy morphological analyzers.
+- **Single SQLite file, zero daemons**: Stores raw chunks, normalized float32 embedding BLOBs (scored via in-memory NumPy dot product), dual external-content FTS5 tables, and a query embedding cache in one SQLite database—no background services, no external vector DB, and no native SQLite extension loading required.
 - **100% local and offline**: Runs directly on `onnxruntime` + `tokenizers` with zero API keys or cloud dependencies.
-- **Bilingual (Japanese/CJK + English)**: High lexical and semantic recall on Japanese, English, and mixed-script notes without heavy morphological analyzers.
 
 ---
 
@@ -19,37 +19,42 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install .
 
-# 2. Index the bundled synthetic example corpus
-#    (On first run, downloads the default ~34 MiB MIT ONNX model atomically from Hugging Face Hub)
+# 2. Inspect available embedding presets and local cache status
+mboost models --root examples/corpus
+
+# 3. Index the bundled synthetic example corpus
+#    (On first run, downloads the default ~129 MiB MIT ONNX model atomically with a 1-line stderr notice)
 mboost index --root examples/corpus
 
-# 3. Hybrid search, mixed 3+2 char Japanese queries, --fts-only, and pre-filters
-mboost search "Aurora release checklist" --root examples/corpus
+# 4. Multilingual hybrid search, short EN terms, diacritics, CJK/Hangul, --explain, and pre-filters
+mboost search "Go CI pipeline" --root examples/corpus
+mboost search "cafe munchen" --fts-only --root examples/corpus
 mboost search "北風クラウド 構成" --root examples/corpus
-mboost search "税" --fts-only --root examples/corpus --limit 3
+mboost search "AI회의" --fts-only --root examples/corpus
+mboost search "Aurora release checklist" --explain --no-stale-check --root examples/corpus
 mboost search "Project Beacon" --since 2026-11-20 --path people/ --root examples/corpus
 
-# 4. Run read-only freshness lint (convention-first by default)
+# 5. Run read-only freshness lint (convention-first by default; deterministic --today override)
 mboost lint --root examples/corpus
-mboost lint --only-open --root examples/corpus
+mboost lint --today 2026-12-09 --only-open --root examples/corpus
 mboost lint --only-action --json --root examples/corpus
 mboost lint --heuristics --root examples/corpus
 
-# 5. Acknowledge or snooze items without editing Markdown files
+# 6. Acknowledge or snooze items without editing Markdown files
 mboost lint-ack add memory/2026-11-25.md:5 --reason "Handled offline" --until 2026-12-31 --root examples/corpus
 mboost lint-ack list --root examples/corpus
 
-# 6. Inspect corpus, index freshness, FTS5 integrity, model cache, and acks
+# 7. Inspect corpus, index freshness, dual FTS5 integrity, model cache, and acks
 mboost status --check-fts --json --root examples/corpus
 ```
 
-> You can also run directly from a repository checkout via `python memory_boost.py ...` without installing.
+> Both `mboost` (short primary command) and `muse-memory` are installed as console scripts. You can also run directly from a repository checkout via `python memory_boost.py ...` without installing.
 
 ---
 
 ## Directory Layout & Configuration
 
-With zero configuration, `memory-boost` looks relative to the current working directory:
+With zero configuration, `muse-memory` looks relative to the current working directory:
 
 ```text
 your-workspace/
@@ -57,17 +62,18 @@ your-workspace/
 ├── memory/                   # Read-only Markdown corpus
 │   ├── 2026-11-25.md         # Daily logs named YYYY-MM-DD.md (auto-dated)
 │   ├── 2026-11-29.md
+│   ├── 2026-12-02.md
 │   ├── people/               # Optional nested topic/contact notes
 │   │   └── alex-rivera.md
 │   └── ...                   # Any nested *.md files
 ├── mboost.toml               # Optional config file (see mboost.toml.example)
 └── .mboost/                  # Tool-owned state (gitignored)
-    ├── index.db              # Single-file SQLite index (chunks + BLOBs + FTS5 + embed_cache)
+    ├── index.db              # Single-file SQLite index (chunks + BLOBs + dual FTS5 + embed_cache)
     ├── lint-ack.json         # Tool-side ignore/snooze entries
     └── model-cache/          # Local ONNX model + tokenizer cache
 ```
 
-**Flat layout**: If you explicitly pass `--root ./my-notes` (or set `MBOOST_ROOT`) to a directory that has no `memory/` subdirectory but contains top-level `*.md` files, `memory-boost` automatically treats `<root>` itself as `memory_dir` while deduplicating `MEMORY.md` and excluding `.mboost/` and `.git/`.
+**Flat layout**: If you explicitly pass `--root ./my-notes` (or set `MBOOST_ROOT`) to a directory that has no `memory/` subdirectory but contains top-level `*.md` files, `muse-memory` automatically treats `<root>` itself as `memory_dir` while deduplicating `MEMORY.md` and excluding `.mboost/` and `.git/`.
 
 ### Configuration Precedence
 
@@ -83,38 +89,52 @@ your-workspace/
 | Max chunk chars | — | `MBOOST_MAX_CHUNK_CHARS` | `[corpus] max_chunk_chars` | `1200` |
 | Tool data dir | `--data-dir DIR` | `MBOOST_DATA_DIR` | `[storage] data_dir` | `<root>/.mboost` |
 | Model cache | — | `MBOOST_MODEL_CACHE` | `[storage] model_cache` | `<data_dir>/model-cache` |
-| Embedding model | `--model KEY` | `MBOOST_MODEL` | `[search] model` | `"static-embedding-japanese"` |
+| Embedding model | `--model KEY` | `MBOOST_MODEL` | `[search] model` | `"multilingual-e5-small"` |
 | ONNX threads | — | `MBOOST_LOCAL_THREADS` | `[search] local_threads` | `min(2, cpu_count)` |
 
 See [`mboost.toml.example`](mboost.toml.example) for a commented template. Common config flags (`--root`, `--config`, `--model`, etc.) may be placed before or after the subcommand.
 
 ---
 
-## Hybrid Search & Local Embeddings
+## Embedding Models
 
-### 1. Local ONNX Models & First-Run Acquisition
+Run `mboost models` (or `mboost models --json`) to inspect all built-in presets, active selection, and local cache status:
 
-- **Default model**: [`hotchpotch/static-embedding-japanese`](https://huggingface.co/hotchpotch/static-embedding-japanese) (512-dim Matryoshka, ~34 MiB, MIT License).
-  - On first run (`mboost index` or hybrid `mboost search`), `memory-boost` **atomically downloads** the ONNX weights and `tokenizer.json` from Hugging Face Hub into `<data_dir>/model-cache/static-embedding-japanese/` via a temporary staging directory, validating the tokenizer before moving files into place.
-  - Automatically selects the optimal quantized ONNX variant for your CPU (`arm64`, `avx512_vnni`, `avx512`, `avx2`, or standard `onnx/model.onnx` fallback).
-  - Once cached, all subsequent indexing and searching run **100% offline** with zero network requests. Point `MBOOST_MODEL_CACHE` to a shared directory to reuse one cache across multiple corpora.
-- **Optional higher-capacity model**: `ruri-v3-30m` (`cl-nagoya/ruri-v3-30m` via `sirasagi62/ruri-v3-30m-ONNX`, 256-dim, Apache-2.0, with asymmetric query/passage prefixes). Select via `--model ruri-v3-30m`, `MBOOST_MODEL=ruri-v3-30m`, or `[search] model = "ruri-v3-30m"`. Switching models automatically triggers a staged atomic rebuild on the next `mboost index`.
+| Preset Key | Model / Source | Languages | Dim / Max Len | Approx Size | Pooling / Prefixes | License | Best For |
+|---|---|---|---:|---:|---|---|---|
+| **`multilingual-e5-small`** *(default)* | `intfloat/multilingual-e5-small` | 100 languages | 384 / 512 | ~129 MiB | Mean / `query: `, `passage: ` | MIT | General multilingual asymmetric search & paraphrases |
+| `static-multilingual` | `sentence-transformers/static-similarity-mrl-multilingual-v1` | 50+ languages | 512 / 512 | ~106 MiB | Pre-pooled 2D / none | Apache-2.0 | Fast CPU multilingual indexing & low-latency queries |
+| `static-embedding-japanese` | `hotchpotch/static-embedding-japanese` | JA, EN | 512 / 512 | ~34 MiB | Pre-pooled 2D / none | MIT | Ultra-fast lightweight JA+EN CPU search (auto-selects SIMD quantization) |
+| `ruri-v3-30m` | `cl-nagoya/ruri-v3-30m` (`sirasagi62/ruri-v3-30m-ONNX`) | JA | 256 / 512 | ~42 MiB | Mean / `検索クエリ: `, `検索文書: ` | Apache-2.0 | Deep Japanese paraphrase retrieval |
 
-### 2. FTS5 `trigram` + Always-On 1–2 Char Corpus IDF + `--fts-only`
+- **First-run atomic acquisition**: On first run (`mboost index` or hybrid `mboost search`), `muse-memory` prints a 1-line download notice to `stderr`, downloads the ONNX weights and `tokenizer.json` from Hugging Face Hub into a temporary staging directory, validates the tokenizer, and atomically moves files into `<data_dir>/model-cache/<model-key>/`.
+- **100% offline after cache population**: Subsequent runs make zero network requests. Point `MBOOST_MODEL_CACHE` to a shared directory to reuse one model cache across multiple corpora.
+- **Switching models**: Select a preset via `--model <key>`, `MBOOST_MODEL=<key>`, or `[search] model = "<key>"`. Switching models automatically triggers an atomic staged full rebuild on the next `mboost index`.
 
-Standard SQLite FTS5 `trigram` cannot index 1–2 character tokens (such as `"税"`, `"AI"`, `"修正"`, or `"会議"`). Rather than only falling back when FTS5 returns zero rows, `memory-boost` **always** extracts 1–2 character terms—including mixed-script boundary segments like `"AI会議"` → `["ai", "会議"]` while never mechanically splitting pure Japanese phrases—and scores them with corpus IDF (giving heading metadata a `1.5x` weight).
+---
 
-Pass `--fts-only` to run pure lexical search (`FTS5 trigram + 1–2 char IDF`) without importing `onnxruntime` or `numpy` at all—ideal for ultra-fast keyword lookups or air-gapped environments before any model is downloaded.
+## Hybrid Search Architecture
 
-### 3. Confidence-Gated RRF, Metadata Injection & Query Cache
+### 1. Dual External-Content FTS5 + Script-Aware Routing (Schema v3)
 
-- **Confidence-gated RRF**: Fixed-weight Reciprocal Rank Fusion (`FTS 2.0 : Vec 1.0`, `k = 60`, pool = 50) suffers from mathematical lock-out where weak FTS rank #50 (`2.0 / 109 = 0.01835`) outscores vector rank #1 (`1.0 / 60 = 0.01667`). `memory-boost` dynamically scales FTS weight from per-unit lexical BM25 density:
-  - `conf = min(1.0, (max_score / n_units) / 3.0)`
-  - `w_FTS = 0.6 + 1.2 * conf` (range `[0.6, 1.8]`) with `k = 20` and a `0.30` relative-score factor.
-  - Strong exact keyword matches stay at the top, while paraphrase queries with weak trigram overlap yield cleanly to semantic vector matches.
-- **Metadata prefixing without polluting snippets**: `[rel_path | H1 > H2 | YYYY-MM-DD]` is prepended to embedded text and indexed in the `meta` column of `chunks_fts(meta, text)`, while `chunks.text` stays completely raw for clean CLI snippets.
-- **Exact pre-filtering (`--since`, `--path`)**: Filters are resolved against `chunks` *before* FTS5 and NumPy dot-product scoring so narrow date/path slices never return empty due to post-filter truncation.
-- **Query embedding cache (`embed_cache`)**: Repeated search queries reuse cached normalized vectors inside `index.db` (and survive `index --full` staged rebuilds for the same model).
+Single-tokenizer FTS5 fails on either unspaced Asian scripts or Latin/European languages. `muse-memory` maintains **two external-content FTS5 virtual tables** backed by the single `chunks` table (zero duplicated text storage):
+
+- **`chunks_fts_words` (`tokenize='unicode61 remove_diacritics 2'`)**: Handles space-delimited languages (English, European, Cyrillic, Greek, Arabic, Korean, etc.) in O(log N) with exact word boundaries and native diacritic folding (`cafe` ↔ `café`, `munchen` ↔ `München`, `öl` ↔ `ÖL`). Short English technical terms (`Go`, `CI`, `DB`, `AI`) match cleanly without substring false positives (`waiting`/`going`/`decision`) or stopword table scans.
+- **`chunks_fts` (`tokenize='trigram'`)**: Handles unspaced CJK/Southeast Asian scripts (with overlapping 3-char expansion) and whole-token non-CJK substring/identifier hits (`auth` → `oauth_token`) without shattering long Latin words (`configuration`) into noisy 3-char fragments.
+- **Script-aware 1–2 char corpus IDF**: Always extracts 1–2 char CJK/Hangul tokens (`"税"`, `"修正"`, `"会議"`, `"회의"`) and mixed-script compounds (`"AI会議"` → `["ai", "会議"]`, `"AI회의"` → `["ai", "회의"]`), applying an ASCII word-boundary regex `(?<![a-z0-9])t(?![a-z0-9])` to short ASCII segments and a `1.5x` weight to heading metadata. Surrounding query punctuation (`API?`, `Go,`, `(CI)`) is trimmed while preserving inner punctuation (`v2.0`, `utf-8`, `c++`).
+- **Zero-download `--fts-only`**: Runs the full dual-FTS5 + script-aware IDF pipeline without importing `onnxruntime` or `numpy`.
+
+### 2. Confidence-Gated RRF, Cosine Margin, `--explain` & Fast Path
+
+- **Confidence-gated RRF with vector cosine margin**: Scales lexical weight dynamically from per-unit BM25 density while incorporating relative cosine similarity margins:
+  - `conf = min(1.0, (max_bm25 / n_units) / 3.0)`
+  - `w_FTS = 0.35 + 1.45 * conf` (range `[0.35, 1.80]`), `k = 20`, `0.30` relative BM25 factor
+  - Vector contribution scales by `0.75 + 0.25 * (cos / max_cos)` (`HYBRID_REL_VEC_MIX = 0.25`)
+  - Exact keyword matches keep full lexical priority, while weak/incidental lexical overlap yields cleanly to strong semantic paraphrase matches.
+- **Ranking diagnostics (`--explain`)**: Pass `mboost search "..." --explain` (or `--explain --json`) to inspect per-result `rrf`, `fts`, `vec`, `fts_weight`, `fts_bm25`, `fts_rank`, `vec_sim`, and `vec_rank`.
+- **Single-connection fast path (`--no-stale-check`)**: `mboost search` opens `index.db` once and uses a lightweight `files` staleness probe without `COUNT(*)` overhead; pass `--no-stale-check` in tight agent loops to skip per-query corpus `stat()` walks entirely.
+- **Metadata injection & pre-filters**: `[rel_path | H1 > H2 | YYYY-MM-DD]` is indexed in FTS `meta` and prepended to embedded text while keeping `chunks.text` raw. `--since` and `--path` pre-filter candidate IDs before FTS5 and pre-allocated NumPy dot-product scoring.
+- **Query embedding cache (`embed_cache`)**: Repeated queries reuse cached normalized vectors inside `index.db` (preserved across `index --full` staged rebuilds for the same model).
 
 ---
 
@@ -122,19 +142,20 @@ Pass `--fts-only` to run pure lexical search (`FTS5 trigram + 1–2 char IDF`) w
 
 ### Convention-First `mboost lint`
 
-By default (`mode=conventions`), `mboost lint` focuses strictly on explicit markers for high signal-to-noise output:
+By default (`mode=conventions`), `mboost lint` is language-agnostic and focuses strictly on explicit markers:
 
 - **Explicit markers**: Leading `⏳ OPEN (due: YYYY-MM-DD)` (also supports `deadline:`, `期限:`, `締切:`, and `YYYY年M月D日`) and `✅ DONE` / `✔ DONE` / `DONE`.
 - **Three `⏳ OPEN` buckets**:
   1. **Overdue / Due Today** (`priority = 0`) — actionable items surfaced by `--only-action`.
-  2. **No Deadline** (`priority = 1`, `date = null`) — explicitly tracked so undated `⏳ OPEN` lines (including standalone `## ⏳ OPEN — ...` headings or lines mentioning a historical log date) are never silently dropped or misclassified as overdue.
+  2. **No Deadline** (`priority = 1`, `date = null`) — undated `⏳ OPEN` lines (including standalone `## ⏳ OPEN — ...` headings) are always preserved without being misclassified as overdue.
   3. **Upcoming** — future due dates separated into a reference section.
-- **Opt-in `--heuristics`**: Adds bilingual (English + Japanese) past-date + pending-wording detection (protecting negated completion phrases like `not yet completed`, `unresolved`, `未完了`, `送信していない`) and a 30-day stale-note scan. Combine with `--only-open` to inspect only explicit `⏳ OPEN` lines.
+- **Deterministic date override (`--today YYYY-MM-DD`)**: Pin the evaluation date for reproducible CI pipelines, timezone-independent runs, or historical reviews.
+- **Opt-in `--heuristics`**: Adds English + Japanese past-date + pending-wording detection (protecting negated completions like `not yet completed`, `unresolved`, `未完了`, `送信していない`) and a 30-day stale-note scan. Combine with `--only-open` to restrict output to explicit `⏳ OPEN` lines.
 - **Machine-readable output**: `--only-action --json` emits compact JSON with stable `ack_id` values on every item.
 
 ### `--out` Read-Only Corpus Protection Guard
 
-When writing a report via `mboost lint --out PATH`, `memory-boost` resolves targets with `os.path.realpath`, rejects symlinks, refuses to overwrite `memory_file` or write anywhere inside `memory_dir`, and writes atomically via a same-directory temp file + `os.replace`. In flat layouts (`memory_dir == root`), writing inside the excluded tool directory (`.mboost/`) is permitted while corpus files remain strictly protected.
+When writing a report via `mboost lint --out PATH`, `muse-memory` resolves targets with `os.path.realpath`, rejects symlinks, refuses to overwrite `memory_file` or write anywhere inside `memory_dir`, and writes atomically via a same-directory temp file + `os.replace`. In flat layouts (`memory_dir == root`), writing inside an excluded tool directory (`.mboost/`) is permitted while corpus files remain strictly protected.
 
 ### Tool-Side Acknowledgements (`mboost lint-ack`)
 
@@ -152,9 +173,22 @@ Identity keys use the deterministic v2 format `sha256("v2\0<norm_posix_path>\0<h
 
 ---
 
+## Date & Timezone Semantics
+
+| Surface | Rule |
+|---|---|
+| `mboost lint` | `open_overdue`, `open_today`, `upcoming_open`, and the 30-day `stale` cutoff are evaluated against the **host machine's local calendar date** (respects the `TZ` environment variable). Override deterministically with `--today YYYY-MM-DD`. |
+| `mboost lint-ack` | `created_at`, active snooze evaluation (`until >= today`, inclusive), and `remove --expired` use the **host local calendar date**. |
+| `mboost status` & `embed_cache` | Status report headers and `embed_cache.updated_at` audit stamps use the **host local calendar date** (no timezone offset suffix). |
+| Markdown date extraction | Extracts **naive calendar dates** (`YYYY-MM-DD` and `YYYY年M月D日`) in priority order: filename > heading > body > YAML frontmatter. ISO timestamps with offsets (`2026-11-16T08:34:19Z`, `2026-12-08T23:30:00-05:00`) keep the literal calendar date written in the note (no timezone conversion). Time-of-day on deadlines (`2026-12-11 13:00`) is ignored (date granularity only). Ambiguous slash dates (`01/02/2026`) and prose dates (`Dec 9, 2026`) are intentionally not parsed. |
+| `search --since YYYY-MM-DD` | Lexicographical comparison on naive ISO dates (`doc_date >= since`). Chunks with no extractable date (`doc_date == ""`) are excluded when `--since` is set. |
+| File staleness (`index` / `search` / `status`) | Compares OS POSIX `st_mtime` epoch float seconds (timezone-independent UTC epoch) and byte size. |
+
+---
+
 ## Optional: Scheduled Indexing
 
-`memory-boost` is intentionally non-resident. To keep your index fresh automatically, run `mboost index` from cron or a user timer:
+`muse-memory` is intentionally non-resident. To keep your index fresh automatically, run `mboost index` from cron or a systemd user timer:
 
 **cron** (daily at 01:00):
 
@@ -167,7 +201,7 @@ Identity keys use the deterministic v2 format `sha256("v2\0<norm_posix_path>\0<h
 ```ini
 # mboost-index.service
 [Unit]
-Description=Update memory-boost search index
+Description=Update muse-memory search index
 
 [Service]
 Type=oneshot
@@ -177,7 +211,7 @@ ExecStart=/path/to/.venv/bin/mboost index --root /path/to/your-notes
 ```ini
 # mboost-index.timer
 [Unit]
-Description=Daily memory-boost incremental index
+Description=Daily muse-memory incremental index
 
 [Timer]
 OnCalendar=daily
@@ -191,12 +225,14 @@ Reload and enable the `mboost-index.timer` unit through your systemd user manage
 
 ---
 
-## Limitations
+## Limitations & Upgrading
 
+- **Upgrading from v0.1.0 (schema v2 → v3) or switching models**: `mboost index` automatically detects schema version or model/dimension changes and executes an atomic staged full rebuild. `mboost search` prints a clear rebuild instruction until `mboost index` is run.
+- **Chunk sizing (`max_chunk_chars`)**: Defaults to `1200` characters. For dense CJK or code-heavy corpora indexed with 512-token Transformer models (`multilingual-e5-small`, `ruri-v3-30m`), setting `max_chunk_chars = 900` (or `1000`) in `mboost.toml` avoids tail token truncation.
+- **Heuristics language coverage**: Default `mboost lint` (`mode=conventions`, `⏳ OPEN` / `✅ DONE`) is language-agnostic. Opt-in `--heuristics` covers English and Japanese pending/completion/stale wordings.
 - **Single-user local UTF-8 POSIX scope**: Designed for plain local filesystem paths on single-user machines (not remote SQLite URI/VFS paths or multi-tenant shared filesystems).
-- **Corpus scale target (~50,000 chunks)**: Exact in-memory NumPy dot-product scoring at 512d float32 uses ~98 MiB and completes in tens of milliseconds up to ~50k chunks; `mboost status` emits a warning if a corpus exceeds this design limit.
-- **First-run model download**: Requires network access to Hugging Face Hub once to fetch the ~34 MiB ONNX model unless `MBOOST_MODEL_CACHE` is pre-populated. Use `--fts-only` for zero-download lexical search.
-- **Static embedding trade-off**: `static-embedding-japanese` prioritizes tiny footprint and instant CPU startup; for deeply paraphrased multi-clause queries, switch to `--model ruri-v3-30m`.
+- **Corpus scale target (~50,000 chunks)**: Exact in-memory NumPy dot-product scoring at 384d–512d float32 uses ~73–98 MiB and completes in tens of milliseconds up to ~50k chunks; `mboost status` warns if a corpus exceeds this design limit.
+- **First-run model download**: Requires network access to Hugging Face Hub once to fetch the chosen ONNX model unless `MBOOST_MODEL_CACHE` is pre-populated. Use `--fts-only` for zero-download lexical search.
 - **`lint-ack` duplicate-line shift**: Under a single ATX heading (`#`–`######`), identical lines are distinguished by 1-based occurrence order; deleting an earlier identical line shifts subsequent occurrences.
 - **`--out` guard scope**: Protects against accidental corpus overwrites and symlinks via `os.path.realpath` for single-user CLI workflows; it is not designed as a multi-user kernel-level TOCTOU defense.
 

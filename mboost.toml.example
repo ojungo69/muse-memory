@@ -10,18 +10,21 @@ memory_dir = "./memory"
 memory_file = "./MEMORY.md"
 # Top-level subdirectories inside memory_dir to skip (merged with defaults).
 exclude_dirs = ["bank", "index", ".mboost", ".git"]
+# Maximum characters per chunk (use 900-1000 for dense CJK notes with 512-token Transformer models).
 max_chunk_chars = 1200
 
 [storage]
-# Directory where memory-boost stores index.db, lint-ack.json, and caches.
+# Directory where muse-memory stores index.db, lint-ack.json, and caches.
 data_dir = "./.mboost"
 # Optional shared ONNX model cache directory (defaults to `<data_dir>/model-cache`).
 # model_cache = "./.mboost/model-cache"
 
 [search]
-# Embedding model key:
-#   - "static-embedding-japanese" (default: hotchpotch/static-embedding-japanese, 512d, ~34 MiB, MIT)
-#   - "ruri-v3-30m" (optional: cl-nagoya/ruri-v3-30m via ONNX, 256d, Apache-2.0)
-model = "static-embedding-japanese"
+# Embedding model key (run `mboost models` to list presets and cache status):
+#   - "multilingual-e5-small"     (default: intfloat/multilingual-e5-small, 100 langs, 384d, ~129 MiB, MIT)
+#   - "static-multilingual"       (fast CPU: sentence-transformers/static-similarity-mrl-multilingual-v1, 50+ langs, 512d, ~106 MiB, Apache-2.0)
+#   - "static-embedding-japanese" (ultra-fast JA+EN: hotchpotch/static-embedding-japanese, 512d, ~34 MiB, MIT)
+#   - "ruri-v3-30m"               (JA deep paraphrase: cl-nagoya/ruri-v3-30m via ONNX, 256d, ~42 MiB, Apache-2.0)
+model = "multilingual-e5-small"
 # Optional CPU thread count for ONNX Runtime (defaults to min(2, cpu_count)).
 # local_threads = 2

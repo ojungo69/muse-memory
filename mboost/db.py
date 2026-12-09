@@ -1,4 +1,4 @@
-"""Single-file SQLite storage (chunks.embedding BLOB + FTS5 trigram + embed_cache)."""
+"""Single-file SQLite storage (chunks.embedding BLOB + dual FTS5 + embed_cache)."""
 from __future__ import annotations
 
 import contextlib
@@ -63,15 +63,18 @@ def require_current_schema(
             return {}
         raise IndexSchemaError("Index DB is empty. Run `mboost index --full`.")
     ccols = {r[1] for r in conn.execute("PRAGMA table_info(chunks)")} if "chunks" in tables else set()
-    fcols = {r[1] for r in conn.execute("PRAGMA table_info(chunks_fts)")} if "chunks_fts" in tables else set()
     req = {"id", "path", "heading", "heading_path", "doc_date", "start_line", "meta", "text", "embedding"}
-    if not req.issubset(ccols) or not {"meta", "text"}.issubset(fcols) or "index_meta" not in tables:
+    if not req.issubset(ccols) or "index_meta" not in tables:
         raise IndexSchemaError("Unsupported or legacy index schema detected. Run `mboost index --full` to rebuild.")
     meta = {str(k): str(v) for k, v in conn.execute("SELECT key, value FROM index_meta")}
     if meta.get("schema_version") != str(config.SCHEMA_VERSION):
         raise IndexSchemaError(
             f"Index schema version mismatch ({meta.get('schema_version')!r}). Run `mboost index --full` to rebuild."
         )
+    fcols = {r[1] for r in conn.execute("PRAGMA table_info(chunks_fts)")} if "chunks_fts" in tables else set()
+    wcols = {r[1] for r in conn.execute("PRAGMA table_info(chunks_fts_words)")} if "chunks_fts_words" in tables else set()
+    if not {"meta", "text"}.issubset(fcols) or not {"meta", "text"}.issubset(wcols):
+        raise IndexSchemaError("Unsupported or legacy index schema detected. Run `mboost index --full` to rebuild.")
     if check_model:
         sp = config.active_model_spec() if spec is None else spec
         if meta.get("model_name") != sp.name or meta.get("dim") != str(sp.dim):
@@ -89,7 +92,7 @@ def init_db(conn: sqlite3.Connection, spec: config.ModelSpec, *, full: bool = Fa
     if full:
         conn.executescript(
             "DROP TABLE IF EXISTS chunks; DROP TABLE IF EXISTS chunks_fts; "
-            "DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS index_meta;"
+            "DROP TABLE IF EXISTS chunks_fts_words; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS index_meta;"
         )
     conn.executescript(
         "CREATE TABLE IF NOT EXISTS index_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
@@ -100,6 +103,7 @@ def init_db(conn: sqlite3.Connection, spec: config.ModelSpec, *, full: bool = Fa
         "CREATE INDEX IF NOT EXISTS idx_chunks_path ON chunks(path);"
         "CREATE INDEX IF NOT EXISTS idx_chunks_doc_date ON chunks(doc_date);"
         "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='trigram');"
+        "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts_words USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2');"
         "CREATE TABLE IF NOT EXISTS embed_cache(model TEXT NOT NULL, text_hash TEXT NOT NULL, embedding BLOB NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (model, text_hash));"
     )
     conn.executemany(
@@ -282,6 +286,7 @@ def index_files(
             def _del_path(rp_del: str) -> None:
                 for cid, m, tx in conn.execute("SELECT id, meta, text FROM chunks WHERE path=?", (rp_del,)).fetchall():
                     conn.execute("INSERT INTO chunks_fts(chunks_fts, rowid, meta, text) VALUES('delete', ?, ?, ?)", (cid, m or "", tx))
+                    conn.execute("INSERT INTO chunks_fts_words(chunks_fts_words, rowid, meta, text) VALUES('delete', ?, ?, ?)", (cid, m or "", tx))
                 conn.execute("DELETE FROM chunks WHERE path=?", (rp_del,))
 
             if gone_paths or prepared:
@@ -301,6 +306,7 @@ def index_files(
                                 (rp, c["heading"], c["heading_path"], c["doc_date"], c["start_line"], c["meta"], c["text"], blob),
                             )
                             conn.execute("INSERT INTO chunks_fts(rowid, meta, text) VALUES (?,?,?)", (cur.lastrowid, c["meta"], c["text"]))
+                            conn.execute("INSERT INTO chunks_fts_words(rowid, meta, text) VALUES (?,?,?)", (cur.lastrowid, c["meta"], c["text"]))
                         conn.execute("INSERT OR REPLACE INTO files(path, mtime, size) VALUES (?,?,?)", (rp, st.st_mtime, st.st_size))
                         n_new += f_new
                         n_reused += len(chs) - f_new
@@ -366,6 +372,39 @@ def index_files(
     }
 
 
+def inspect_staleness(
+    conn: sqlite3.Connection,
+    *,
+    cfg: config.AppConfig | None = None,
+    db_path: Path | None = None,
+    files: Sequence[Path] | None = None,
+    root: Path | None = None,
+) -> dict:
+    need_cfg = cfg is None and (files is None or root is None or db_path is None)
+    app_cfg = config.load_config() if need_cfg else cfg
+    target_db = db_path if db_path is not None else (app_cfg.db_path if app_cfg is not None else Path("index.db"))
+    display_root = root if root is not None else (app_cfg.root if app_cfg is not None else None)
+    file_list = list(chunking.target_files(app_cfg) if files is None else files)
+    known = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT path, mtime, size FROM files")}
+    cur_paths, stale = set(), []
+    for p in file_list:
+        rp = chunking.rel_display(p, root=display_root)
+        try:
+            st = p.stat()
+        except FileNotFoundError:
+            continue
+        cur_paths.add(rp)
+        if known.get(rp) != (st.st_mtime, st.st_size):
+            stale.append(rp)
+    return {
+        "exists": True,
+        "path": str(target_db),
+        "indexed_files": len(known),
+        "stale_files": stale,
+        "deleted_files": sorted(set(known) - cur_paths),
+    }
+
+
 def inspect_index_status(
     *,
     cfg: config.AppConfig | None = None,
@@ -387,7 +426,7 @@ def inspect_index_status(
     conn = open_db(target_db)
     try:
         meta = require_current_schema(conn, spec=sp, check_model=True)
-        known = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT path, mtime, size FROM files")}
+        staleness = inspect_staleness(conn, db_path=target_db, files=file_list, root=display_root)
         n_chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         n_cache = (
             conn.execute("SELECT COUNT(*) FROM embed_cache").fetchone()[0]
@@ -398,6 +437,7 @@ def inspect_index_status(
         if check_fts:
             try:
                 conn.execute("INSERT INTO chunks_fts(chunks_fts, rank) VALUES('integrity-check', 1)")
+                conn.execute("INSERT INTO chunks_fts_words(chunks_fts_words, rank) VALUES('integrity-check', 1)")
                 fts_ok = True
             except sqlite3.OperationalError as exc:
                 if _is_write_contention(exc):
@@ -411,16 +451,6 @@ def inspect_index_status(
     finally:
         conn.close()
 
-    cur_paths, stale = set(), []
-    for p in file_list:
-        rp = chunking.rel_display(p, root=display_root)
-        try:
-            st = p.stat()
-        except FileNotFoundError:
-            continue
-        cur_paths.add(rp)
-        if known.get(rp) != (st.st_mtime, st.st_size):
-            stale.append(rp)
     return {
         "exists": True,
         "path": str(target_db),
@@ -428,11 +458,11 @@ def inspect_index_status(
         "schema_version": int(meta.get("schema_version", "0")),
         "model_name": meta.get("model_name", ""),
         "dim": int(meta.get("dim", "0")),
-        "indexed_files": len(known),
+        "indexed_files": staleness["indexed_files"],
         "chunks": n_chunks,
         "embed_cache": n_cache,
-        "stale_files": stale,
-        "deleted_files": sorted(set(known) - cur_paths),
+        "stale_files": staleness["stale_files"],
+        "deleted_files": staleness["deleted_files"],
         "fts_ok": fts_ok,
         "fts_skip_reason": fts_skip,
         "over_chunk_limit": n_chunks > config.MAX_RECOMMENDED_CHUNKS,

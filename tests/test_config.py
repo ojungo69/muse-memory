@@ -31,8 +31,9 @@ def test_default_layout_and_zero_env_mutation(tmp_path, monkeypatch):
     assert cfg.model_cache == root / ".mboost" / "model-cache"
     assert cfg.db_path == root / ".mboost" / "index.db"
     assert cfg.lint_ack_file == root / ".mboost" / "lint-ack.json"
-    assert cfg.model_key == "static-embedding-japanese"
-    assert cfg.model_spec.dim == 512
+    assert cfg.model_key == "multilingual-e5-small"
+    assert cfg.model_spec.dim == 384
+    assert config.SCHEMA_VERSION == 3
     assert {"bank", "index", ".mboost", ".git"} <= cfg.excluded_dirs
     assert [chunking.rel_display(p, root=cfg.root) for p in chunking.target_files(cfg)] == [
         "MEMORY.md",
@@ -161,10 +162,41 @@ def test_flat_root_layout_and_zero_config_non_flat(tmp_path, monkeypatch):
 
 def test_model_specs_switching_and_validation(monkeypatch):
     monkeypatch.delenv("MBOOST_MODEL", raising=False)
+    specs = config.get_model_specs()
+    assert list(specs.keys()) == [
+        "multilingual-e5-small",
+        "static-multilingual",
+        "static-embedding-japanese",
+        "ruri-v3-30m",
+    ]
+
     default_spec = config.active_model_spec()
-    assert default_spec.key == "static-embedding-japanese"
-    assert default_spec.name == "hotchpotch/static-embedding-japanese"
-    assert default_spec.dim == 512
+    assert default_spec.key == "multilingual-e5-small"
+    assert default_spec.name == "intfloat/multilingual-e5-small"
+    assert default_spec.repo_id == "intfloat/multilingual-e5-small"
+    assert default_spec.onnx_file == "onnx/model_qint8_avx512_vnni.onnx"
+    assert default_spec.tokenizer_file == "tokenizer.json"
+    assert default_spec.dim == 384
+    assert default_spec.max_length == 512
+    assert default_spec.query_prefix == "query: "
+    assert default_spec.passage_prefix == "passage: "
+    assert default_spec.pooling == "mean"
+    assert default_spec.batch_size == 16
+    assert default_spec.license == "MIT"
+    assert default_spec.approx_size_mb == 129
+    assert default_spec.languages
+
+    sm = specs["static-multilingual"]
+    assert sm.name == "sentence-transformers/static-similarity-mrl-multilingual-v1"
+    assert sm.onnx_file == "onnx/model_int8.onnx"
+    assert sm.tokenizer_file == "0_StaticEmbedding/tokenizer.json"
+    assert sm.dim == 512
+    assert sm.license == "Apache-2.0"
+    assert sm.approx_size_mb == 106
+
+    sj = specs["static-embedding-japanese"]
+    assert sj.name == "hotchpotch/static-embedding-japanese"
+    assert sj.dim == 512 and sj.license == "MIT"
 
     monkeypatch.setenv("MBOOST_MODEL", "ruri-v3-30m")
     ruri = config.active_model_spec()
@@ -172,8 +204,10 @@ def test_model_specs_switching_and_validation(monkeypatch):
     assert ruri.dim == 256
     assert ruri.query_prefix == "検索クエリ: "
     assert ruri.passage_prefix == "検索文書: "
+    assert ruri.license == "Apache-2.0"
 
     assert config.active_model_spec("cl-nagoya/ruri-v3-30m").key == "ruri-v3-30m"
+    assert config.active_model_spec("intfloat/multilingual-e5-small").key == "multilingual-e5-small"
     with pytest.raises(ValueError, match="Unsupported embedding model"):
         config.active_model_spec("unknown-model")
 

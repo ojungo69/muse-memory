@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
@@ -13,7 +14,7 @@ from . import config
 if TYPE_CHECKING:  # pragma: no cover
     import numpy as np
 
-_EMBEDDER_CACHE: dict[tuple[str, str, str, int], _LocalEmbedder] = {}
+_EMBEDDER_CACHE: dict[tuple[str, str, str, str, int], _LocalEmbedder] = {}
 
 
 def _resolve_cache_dir(cache_dir: Path | None, cfg: config.AppConfig | None) -> Path:
@@ -55,6 +56,12 @@ def ensure_model_files(
         return onnx_path, tok_path
     from huggingface_hub import hf_hub_download
 
+    size_hint = f" (~{spec.approx_size_mb} MiB)" if spec.approx_size_mb > 0 else ""
+    print(
+        f"Downloading ONNX model {spec.key} ({spec.repo_id}){size_hint} to {mdir} ...",
+        file=sys.stderr,
+        flush=True,
+    )
     mdir.mkdir(parents=True, exist_ok=True)
     for remote, dst in ((spec.onnx_file, onnx_path), (spec.tokenizer_file, tok_path)):
         if dst.is_file() and dst.stat().st_size > 0:
@@ -110,6 +117,8 @@ def inspect_model_cache(
 
 class _LocalEmbedder:
     def __init__(self, spec: config.ModelSpec, onnx_path: Path, tok_path: Path, threads: int) -> None:
+        if spec.pooling not in ("mean", "cls"):
+            raise ValueError(f"Unsupported pooling mode: {spec.pooling!r} (expected 'mean' or 'cls')")
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
@@ -149,8 +158,11 @@ class _LocalEmbedder:
                 feed["token_type_ids"] = np.zeros_like(ids, dtype=np.int64)
             raw = np.asarray(self.session.run(None, feed)[0], dtype=np.float32)
             if raw.ndim == 3:
-                w = mask.astype(np.float32)[..., None]
-                raw = (raw * w).sum(axis=1) / np.clip(w.sum(axis=1), 1e-9, None)
+                if self.spec.pooling == "cls":
+                    raw = raw[:, 0, :]
+                else:
+                    w = mask.astype(np.float32)[..., None]
+                    raw = (raw * w).sum(axis=1) / np.clip(w.sum(axis=1), 1e-9, None)
             if raw.shape[1] > self.spec.dim:
                 raw = raw[:, : self.spec.dim]
             norms = np.linalg.norm(raw, axis=1, keepdims=True)
@@ -170,7 +182,7 @@ def get_embedder(
     sp = _resolve_spec(spec, cfg)
     root = _resolve_cache_dir(cache_dir, cfg)
     nt = threads if threads is not None else (cfg.local_threads if cfg is not None else config.local_threads())
-    key = (sp.key, sp.onnx_file, str(root), nt)
+    key = (sp.key, sp.onnx_file, sp.pooling, str(root), nt)
     if (emb := _EMBEDDER_CACHE.get(key)) is None:
         emb = _LocalEmbedder(sp, *ensure_model_files(sp, cache_dir=root), nt)
         _EMBEDDER_CACHE[key] = emb
