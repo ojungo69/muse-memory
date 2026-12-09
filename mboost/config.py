@@ -17,7 +17,7 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DEFAULT_MODEL = "multilingual-e5-small"
 DEFAULT_MAX_CHUNK_CHARS = 1200
 MAX_CHUNK_CHARS = DEFAULT_MAX_CHUNK_CHARS

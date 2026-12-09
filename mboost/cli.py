@@ -115,6 +115,9 @@ def cmd_search(args, cfg: config.AppConfig) -> None:
                             print(notice + ("" if args.json else "\n"), file=sys.stderr if args.json else sys.stdout)
                     except OSError:
                         pass
+            elif not args.query or not args.query.strip():
+                with db.read_snapshot(conn):
+                    db.require_current_schema(conn, spec=cfg.model_spec, check_model=not args.fts_only)
             results = search.hybrid_search(
                 conn,
                 args.query,

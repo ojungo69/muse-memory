@@ -271,11 +271,11 @@ def test_schema_v2_to_v3_auto_rebuild_and_dual_fts_integrity(tmp_path):
         db.require_current_schema(c, spec=spec, check_model=True)
     c.close()
 
-    # Incremental index_files detects v2 mismatch and auto-rebuilds to v3 with dual FTS5
+    # Incremental index_files detects v2 mismatch and auto-rebuilds to v4 with dual FTS5
     res = db.index_files(full=False, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
     assert res["total_chunks"] == 1
     st = db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)
-    assert st["schema_version"] == 3
+    assert st["schema_version"] == 4
     assert st["fts_ok"] is True
 
     # Corrupt ONLY chunks_fts_words by dropping a row from it while leaving chunks_fts intact
@@ -411,7 +411,7 @@ def test_v2_to_v3_upgrade_with_open_wal_reader_and_pending_wal(tmp_path, monkeyp
                 with db.read_snapshot(r):
                     sv = r.execute("SELECT value FROM index_meta WHERE key='schema_version'").fetchone()[0]
                     cnt = r.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-                assert (sv, cnt) in {("2", 25), ("3", 1)}
+                assert (sv, cnt) in {("2", 25), ("4", 1)}
             except Exception as exc:
                 reader_errors.append(exc)
                 return
@@ -428,7 +428,7 @@ def test_v2_to_v3_upgrade_with_open_wal_reader_and_pending_wal(tmp_path, monkeyp
         try:
             assert live.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
             meta = db.require_current_schema(live, spec=spec, check_model=True)
-            assert meta["schema_version"] == "3"
+            assert meta["schema_version"] == "4"
             assert live.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 1
         finally:
             live.close()
@@ -436,7 +436,8 @@ def test_v2_to_v3_upgrade_with_open_wal_reader_and_pending_wal(tmp_path, monkeyp
         assert v2_reader.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 25
     finally:
         stop_evt.set()
-        poller.join()
+        poller.join(timeout=5.0)
+        assert not poller.is_alive()
         for ic in interleaved_conns:
             ic.close()
         v2_reader.close()
@@ -444,7 +445,7 @@ def test_v2_to_v3_upgrade_with_open_wal_reader_and_pending_wal(tmp_path, monkeyp
     assert reader_errors == []
     assert not list(tmp_path.glob("*.rebuild-*.tmp"))
     st = db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)
-    assert st["schema_version"] == 3 and st["chunks"] == 1 and st["fts_ok"] is True
+    assert st["schema_version"] == 4 and st["chunks"] == 1 and st["fts_ok"] is True
 
 
 def test_pooling_change_identity_cache_isolation_and_v2_cache_migration(tmp_path):
@@ -576,7 +577,7 @@ def test_full_rebuild_recovers_corrupt_and_notadb_indexes(tmp_path, monkeypatch)
     db.index_files(full=True, db_path=db_corrupt, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
     c_wal = db.open_db(db_corrupt, write=True)
     c_wal.execute("PRAGMA wal_autocheckpoint=0")
-    c_wal.execute("UPDATE index_meta SET value='3' WHERE key='schema_version'")
+    c_wal.execute("UPDATE index_meta SET value='4' WHERE key='schema_version'")
     c_wal.commit()
     c_wal.close()
 
@@ -590,7 +591,7 @@ def test_full_rebuild_recovers_corrupt_and_notadb_indexes(tmp_path, monkeypatch)
     assert st_c["chunks"] == 1 and st_c["fts_ok"] is True
 
 
-def test_backup_handles_delete_mode_reader_and_8k_wal_page_size(tmp_path):
+def test_backup_handles_delete_mode_reader_and_8k_wal_page_size(tmp_path, monkeypatch):
     root = tmp_path / "vault"
     mem = root / "memory"
     mem.mkdir(parents=True)
@@ -599,31 +600,48 @@ def test_backup_handles_delete_mode_reader_and_8k_wal_page_size(tmp_path):
     spec = _dummy_spec(8)
     embed_fn, _ = _dummy_embed(8)
 
-    # 1. DELETE-mode destination with active reader holding a short read snapshot
+    # 1. DELETE-mode destination with active reader held until backup enters publication
     db_del = tmp_path / "delete_mode.db"
     db.index_files(full=True, db_path=db_del, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
     rd_started = threading.Event()
-    rd_errors: list[Exception] = []
+    backup_entered = threading.Event()
+    rd_errors: list[BaseException] = []
+
+    real_backup = db._backup_with_deadline
+
+    def handshake_backup(src, dst):
+        backup_entered.set()
+        return real_backup(src, dst)
 
     def short_reader():
-        r = db.open_db(db_del)
+        r = None
         try:
+            r = db.open_db(db_del)
             with db.read_snapshot(r):
                 assert r.execute("SELECT heading FROM chunks").fetchall() == [("OldNote",)]
                 rd_started.set()
-                time.sleep(0.15)
+                assert backup_entered.wait(timeout=5.0), "backup did not reach publication"
+                time.sleep(0.05)
                 assert r.execute("SELECT heading FROM chunks").fetchall() == [("OldNote",)]
-        except Exception as exc:
+        except BaseException as exc:
             rd_errors.append(exc)
         finally:
-            r.close()
+            rd_started.set()
+            if r is not None:
+                r.close()
 
+    monkeypatch.setattr(db, "_backup_with_deadline", handshake_backup)
     th = threading.Thread(target=short_reader)
     th.start()
-    rd_started.wait()
-    f1.write_text("# NewNote\nUpdated content.\n", encoding="utf-8")
-    db.index_files(full=True, db_path=db_del, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
-    th.join()
+    try:
+        assert rd_started.wait(timeout=5.0), "DELETE reader failed to start"
+        assert rd_errors == []
+        f1.write_text("# NewNote\nUpdated content.\n", encoding="utf-8")
+        db.index_files(full=True, db_path=db_del, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    finally:
+        backup_entered.set()
+        th.join(timeout=5.0)
+    assert not th.is_alive()
     assert rd_errors == []
     c_chk = sqlite3.connect(db_del)
     try:
@@ -631,6 +649,7 @@ def test_backup_handles_delete_mode_reader_and_8k_wal_page_size(tmp_path):
         assert c_chk.execute("SELECT heading FROM chunks").fetchall() == [("NewNote",)]
     finally:
         c_chk.close()
+    monkeypatch.setattr(db, "_backup_with_deadline", real_backup)
 
     # 2. 8 KiB WAL destination with open WAL reader
     db_8k = tmp_path / "wal8k.db"
@@ -674,21 +693,33 @@ def test_backup_respects_monotonic_deadline_on_writer_contention(tmp_path, monke
 
     locked_evt = threading.Event()
     release_evt = threading.Event()
+    wr_errors: list[BaseException] = []
 
     def hold_writer():
-        w = sqlite3.connect(db_path)
-        w.execute("BEGIN IMMEDIATE")
-        locked_evt.set()
-        release_evt.wait(timeout=2.0)
-        w.rollback()
-        w.close()
+        w = None
+        try:
+            w = sqlite3.connect(db_path)
+            w.execute("BEGIN IMMEDIATE")
+            locked_evt.set()
+            release_evt.wait(timeout=5.0)
+        except BaseException as exc:
+            wr_errors.append(exc)
+        finally:
+            locked_evt.set()
+            if w is not None:
+                try:
+                    if w.in_transaction:
+                        w.execute("ROLLBACK")
+                finally:
+                    w.close()
 
     th = threading.Thread(target=hold_writer)
     th.start()
-    locked_evt.wait()
-    monkeypatch.setattr(db, "BUSY_TIMEOUT_MS", 30)
-    t0 = time.monotonic()
     try:
+        assert locked_evt.wait(timeout=5.0), "writer failed to start"
+        assert wr_errors == []
+        monkeypatch.setattr(db, "BUSY_TIMEOUT_MS", 30)
+        t0 = time.monotonic()
         with pytest.raises(sqlite3.OperationalError) as exc_info:
             db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
         elapsed = time.monotonic() - t0
@@ -696,7 +727,9 @@ def test_backup_respects_monotonic_deadline_on_writer_contention(tmp_path, monke
         assert elapsed < 0.5
     finally:
         release_evt.set()
-        th.join()
+        th.join(timeout=5.0)
+    assert not th.is_alive()
+    assert wr_errors == []
 
     assert not list(tmp_path.glob("*.rebuild-*.tmp"))
     st = db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)
@@ -744,7 +777,7 @@ def test_freshly_staged_index_is_delete_mode_single_readonly_file(tmp_path):
         os.chmod(db_path, 0o644)
 
 
-def test_unmarked_v3_cls_requires_rebuild_and_released_v3_cache_migration(tmp_path):
+def test_unmarked_v3_cls_requires_rebuild_and_invalidates_builtin_identity_cache(tmp_path):
     root = tmp_path / "vault"
     mem = root / "memory"
     mem.mkdir(parents=True)
@@ -781,15 +814,231 @@ def test_unmarked_v3_cls_requires_rebuild_and_released_v3_cache_migration(tmp_pa
     finally:
         cm.close()
 
-    # 2. Released v0.2.0 (aa3c464) unmarked v3 index for a built-in mean-pooled preset migrates its cache
-    e5 = config.get_model_specs()["multilingual-e5-small"]
-    vec_e5 = (np.ones(e5.dim, dtype=np.float32) / np.sqrt(e5.dim)).astype(np.float32)
-    ef_e5 = lambda xs: [vec_e5.copy() for _ in xs]
-    ef_zero_sentinel = lambda xs: [np.eye(1, e5.dim, dtype=np.float32)[0] for _ in xs]
+    # 2. Unmarked v3 index whose legacy cache shares the built-in E5 identity (name/dim/prefix)
+    #    but was built with custom CLS pooling must NOT migrate that CLS vector on mean rebuild.
+    e5_mean = config.get_model_specs()["multilingual-e5-small"]
+    e5_cls = config.ModelSpec(
+        "custom-e5-cls",
+        e5_mean.name,
+        e5_mean.repo_id,
+        e5_mean.onnx_file,
+        e5_mean.tokenizer_file,
+        dim=e5_mean.dim,
+        query_prefix=e5_mean.query_prefix,
+        passage_prefix=e5_mean.passage_prefix,
+        pooling="cls",
+    )
+    vec_cls = np.zeros(e5_mean.dim, dtype=np.float32)
+    vec_cls[0] = 1.0
+    vec_mean = np.zeros(e5_mean.dim, dtype=np.float32)
+    vec_mean[1] = 1.0
+    ef_e5_cls = lambda xs: [vec_cls.copy() for _ in xs]
+    ef_e5_mean = lambda xs: [vec_mean.copy() for _ in xs]
 
-    v3_rel_db = tmp_path / "released_v020_v3.db"
-    cr = sqlite3.connect(v3_rel_db)
-    cr.executescript(
+    v3_cls_e5_db = tmp_path / "unmarked_v3_builtin_identity_cls.db"
+    db.index_files(full=True, db_path=v3_cls_e5_db, files=[f1], root=root, spec=e5_cls, embed_fn=ef_e5_cls, verbose=False)
+    cr = sqlite3.connect(v3_cls_e5_db)
+    cr.execute("UPDATE index_meta SET value='3' WHERE key='schema_version'")
+    cr.execute("DELETE FROM index_meta WHERE key='pooling'")
+    cr.execute("DELETE FROM embed_cache")
+    qh_rel = hashlib.sha256("shared identity cls query".encode("utf-8")).hexdigest()
+    cr.execute(
+        "INSERT INTO embed_cache VALUES (?,?,?,?)",
+        ("intfloat/multilingual-e5-small|384d|query: ", qh_rel, vec_cls.tobytes(), "2026-12-09"),
+    )
+    cr.commit()
+    with pytest.raises(db.IndexSchemaError):
+        db.require_current_schema(cr, spec=e5_mean, check_model=True)
+    cr.close()
+
+    db.index_files(full=True, db_path=v3_cls_e5_db, files=[f1], root=root, spec=e5_mean, embed_fn=ef_e5_mean, verbose=False)
+    cr2 = db.open_db(v3_cls_e5_db)
+    try:
+        assert cr2.execute("SELECT COUNT(*) FROM embed_cache").fetchone()[0] == 0
+        got_v, got_hit = db.get_cached_query_embedding(cr2, "shared identity cls query", spec=e5_mean, embed_fn=ef_e5_mean)
+        assert not got_hit and np.allclose(got_v, vec_mean)
+    finally:
+        cr2.close()
+    st_rel = db.inspect_index_status(db_path=v3_cls_e5_db, files=[f1], root=root, spec=e5_mean, check_fts=True)
+    assert st_rel["schema_version"] == 4 and st_rel["pooling"] == "mean" and st_rel["embed_cache"] == 1 and st_rel["fts_ok"] is True
+
+
+def test_incremental_update_preserves_delete_mode_and_waits_for_active_reader(tmp_path, monkeypatch):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-09.md"
+    f1.write_text("# V1\nInitial note.\n", encoding="utf-8")
+    db_path = tmp_path / "fresh_del.db"
+    spec = _dummy_spec(8)
+    base_embed, _ = _dummy_embed(8)
+
+    db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=base_embed, verbose=False)
+    c0 = sqlite3.connect(db_path)
+    try:
+        assert c0.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+    finally:
+        c0.close()
+
+    # 1. No-op incremental run under a held DELETE-mode read snapshot succeeds without locking or switching to WAL
+    r_hold = db.open_db(db_path)
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(db, "BUSY_TIMEOUT_MS", 150)
+            with db.read_snapshot(r_hold):
+                assert r_hold.execute("SELECT heading FROM chunks").fetchall() == [("V1",)]
+                res_noop = db.index_files(full=False, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=base_embed, verbose=False)
+                assert res_noop["files_indexed"] == 0 and res_noop["total_chunks"] == 1
+    finally:
+        r_hold.close()
+
+    # 2. Modifying a file while a DELETE reader is open: incremental reads & embeds concurrently,
+    #    waits for the reader at commit via busy_timeout, and preserves DELETE mode.
+    f1.write_text("# V2\nUpdated note with more text.\n", encoding="utf-8")
+    rd_ready = threading.Event()
+    embed_started = threading.Event()
+    rd_errors: list[BaseException] = []
+
+    def reader_worker():
+        r = None
+        try:
+            r = db.open_db(db_path)
+            with db.read_snapshot(r):
+                assert r.execute("SELECT heading FROM chunks").fetchall() == [("V1",)]
+                rd_ready.set()
+                assert embed_started.wait(timeout=5.0), "incremental index blocked before embedding"
+                time.sleep(0.08)
+                assert r.execute("SELECT heading FROM chunks").fetchall() == [("V1",)]
+        except BaseException as exc:
+            rd_errors.append(exc)
+        finally:
+            rd_ready.set()
+            if r is not None:
+                r.close()
+
+    def tracked_embed(texts):
+        embed_started.set()
+        return base_embed(texts)
+
+    th = threading.Thread(target=reader_worker)
+    th.start()
+    try:
+        assert rd_ready.wait(timeout=5.0), "reader failed to start"
+        assert rd_errors == []
+        res_inc = db.index_files(full=False, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=tracked_embed, verbose=False)
+        assert res_inc["files_indexed"] == 1 and res_inc["total_chunks"] == 1
+    finally:
+        embed_started.set()
+        th.join(timeout=5.0)
+    assert not th.is_alive()
+    assert rd_errors == []
+
+    c1 = sqlite3.connect(db_path)
+    try:
+        assert c1.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+        assert c1.execute("SELECT heading FROM chunks").fetchall() == [("V2",)]
+    finally:
+        c1.close()
+
+    # 3. Existing WAL database stays WAL across incremental updates
+    cw = db.open_db(db_path, write=True)
+    cw.close()
+    f1.write_text("# V3\nThird revision in WAL mode.\n", encoding="utf-8")
+    db.index_files(full=False, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=base_embed, verbose=False)
+    c2 = sqlite3.connect(db_path)
+    try:
+        assert c2.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        assert c2.execute("SELECT heading FROM chunks").fetchall() == [("V3",)]
+    finally:
+        c2.close()
+
+
+def test_quarantine_helper_moves_sidecars_rejects_dirs_and_retains_on_restore_failure(tmp_path, monkeypatch):
+    # 1. Direct recovery-helper fixture verifies main DB + -wal, -shm, -journal are all quarantined
+    target = tmp_path / "idx.db"
+    stage = tmp_path / "idx.db.stage"
+    target.write_bytes(b"BAD_MAIN")
+    for sfx in ("-wal", "-shm", "-journal"):
+        Path(f"{target}{sfx}").write_bytes(f"BAD{sfx}".encode("ascii"))
+    stage.write_bytes(b"GOOD_STAGE")
+
+    moved_names: list[str] = []
+    real_replace = os.replace
+
+    def spy_replace(src, dst):
+        if Path(dst).parent.name.startswith(f".{target.name}.corrupt-"):
+            moved_names.append(Path(src).name)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy_replace)
+    db._quarantine_and_replace(stage, target)
+    monkeypatch.setattr(os, "replace", real_replace)
+
+    assert set(moved_names) == {"idx.db", "idx.db-wal", "idx.db-shm", "idx.db-journal"}
+    assert target.read_bytes() == b"GOOD_STAGE"
+    assert not any(Path(f"{target}{sfx}").exists() for sfx in ("-wal", "-shm", "-journal"))
+    assert not list(tmp_path.glob(f".{target.name}.corrupt-*"))
+
+    # 2. Nonempty directory at -shm path is rejected without moving or deleting its contents
+    dir_target = tmp_path / "dir_guard.db"
+    dir_stage = tmp_path / "dir_guard.stage"
+    dir_target.write_bytes(b"ORIG_DB")
+    dir_stage.write_bytes(b"NEW_DB")
+    shm_dir = Path(f"{dir_target}-shm")
+    shm_dir.mkdir()
+    precious = shm_dir / "precious.txt"
+    precious.write_text("keep-me", encoding="utf-8")
+
+    with pytest.raises(IsADirectoryError):
+        db._quarantine_and_replace(dir_stage, dir_target)
+    assert precious.read_text(encoding="utf-8") == "keep-me"
+    assert dir_target.read_bytes() == b"ORIG_DB"
+    assert dir_stage.read_bytes() == b"NEW_DB"
+    assert not list(tmp_path.glob(f".{dir_target.name}.corrupt-*"))
+
+    # 3. Publish failure + restore failure retains quarantine directory and reports its location
+    fail_target = tmp_path / "double_fail.db"
+    fail_wal = Path(f"{fail_target}-wal")
+    fail_stage = tmp_path / "double_fail.stage"
+    fail_target.write_bytes(b"RECOVERABLE_MAIN")
+    fail_wal.write_bytes(b"RECOVERABLE_WAL")
+    fail_stage.write_bytes(b"UNPUBLISHED_STAGE")
+
+    def fail_publish_and_restore(src, dst):
+        s_p, d_p = Path(src), Path(dst)
+        if s_p == fail_stage and d_p == fail_target:
+            raise OSError("injected publish failure")
+        if d_p == fail_target and s_p.parent.name.startswith(f".{fail_target.name}.corrupt-"):
+            raise OSError("injected restore failure")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_publish_and_restore)
+    with pytest.raises(OSError, match="quarantined copies retained at") as exc_info:
+        db._quarantine_and_replace(fail_stage, fail_target)
+    monkeypatch.setattr(os, "replace", real_replace)
+
+    qdirs = list(tmp_path.glob(f".{fail_target.name}.corrupt-*"))
+    assert len(qdirs) == 1
+    assert str(qdirs[0]) in str(exc_info.value)
+    assert (qdirs[0] / fail_target.name).read_bytes() == b"RECOVERABLE_MAIN"
+    # Sidecar that could be restored was restored; un-restored main file survived in quarantine
+    assert fail_wal.read_bytes() == b"RECOVERABLE_WAL"
+
+
+def test_schema_v3_to_v4_upgrade_preserves_marked_cache_and_blocks_v3_writer_handoff(tmp_path, monkeypatch):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-09.md"
+    f1.write_text("# Upgrade\nAＩ notes for v4 migration.\n", encoding="utf-8")
+    db_path = tmp_path / "v3_marked.db"
+    spec = _dummy_spec(4)
+    vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    embed_fn = lambda xs: [vec.copy() for _ in xs]
+
+    # Seed a schema v3 (6a870dd) database: marked pooling='mean', dual FTS5, NO chunks_nfkc
+    c = sqlite3.connect(db_path)
+    c.executescript(
         "CREATE TABLE index_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
         "CREATE TABLE files(path TEXT PRIMARY KEY, mtime REAL, size INTEGER);"
         "CREATE TABLE chunks(id INTEGER PRIMARY KEY, path TEXT NOT NULL, heading TEXT NOT NULL,"
@@ -798,25 +1047,33 @@ def test_unmarked_v3_cls_requires_rebuild_and_released_v3_cache_migration(tmp_pa
         "CREATE VIRTUAL TABLE chunks_fts USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='trigram');"
         "CREATE VIRTUAL TABLE chunks_fts_words USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2');"
         "CREATE TABLE embed_cache(model TEXT NOT NULL, text_hash TEXT NOT NULL, embedding BLOB NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (model, text_hash));"
-        "INSERT INTO index_meta VALUES ('schema_version', '3'), ('model_name', 'intfloat/multilingual-e5-small'), ('dim', '384');"
+        "INSERT INTO index_meta VALUES ('schema_version', '3'), ('model_name', 'example/dummy'), ('dim', '4'), ('pooling', 'mean');"
     )
-    qh_rel = hashlib.sha256("released v3 cached query".encode("utf-8")).hexdigest()
-    cr.execute(
-        "INSERT INTO embed_cache VALUES (?,?,?,?)",
-        ("intfloat/multilingual-e5-small|384d|query: ", qh_rel, vec_e5.tobytes(), "2026-12-09"),
-    )
-    cr.commit()
-    with pytest.raises(db.IndexSchemaError):
-        db.require_current_schema(cr, spec=e5, check_model=True)
-    cr.close()
+    qh = hashlib.sha256(b"marked v3 query").hexdigest()
+    c.execute("INSERT INTO embed_cache VALUES (?,?,?,?)", (db._cache_model_key(spec), qh, vec.tobytes(), "2026-12-09"))
+    c.commit()
+    with pytest.raises(db.IndexSchemaError, match="schema version mismatch"):
+        db.require_current_schema(c, spec=spec, check_model=True)
+    c.close()
 
-    db.index_files(full=True, db_path=v3_rel_db, files=[f1], root=root, spec=e5, embed_fn=ef_e5, verbose=False)
-    cr2 = db.open_db(v3_rel_db)
+    # Incremental index upgrades v3 -> v4, populates chunks_nfkc, and preserves marked embed_cache
+    db.index_files(full=False, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    st = db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)
+    assert st["schema_version"] == 4 and st["chunks"] == 1 and st["embed_cache"] == 1 and st["fts_ok"] is True
+
+    c4 = db.open_db(db_path)
     try:
-        got_v, got_hit = db.get_cached_query_embedding(cr2, "released v3 cached query", spec=e5, embed_fn=ef_zero_sentinel)
-        assert got_hit and np.allclose(got_v, vec_e5)
+        # An older v3 indexer (SCHEMA_VERSION=3) rejects this v4 DB before touching chunks without chunks_nfkc
+        meta = dict(c4.execute("SELECT key, value FROM index_meta").fetchall())
+        assert meta["schema_version"] == "4"
+        with monkeypatch.context() as mp:
+            mp.setattr(config, "SCHEMA_VERSION", 3)
+            with pytest.raises(db.IndexSchemaError, match="schema version mismatch"):
+                db.require_current_schema(c4, spec=spec, check_model=True)
+        hits = search.hybrid_search(c4, "AI", fts_only=True, spec=spec)
+        assert hits and hits[0]["heading"] == "Upgrade"
+        got_v, hit = db.get_cached_query_embedding(c4, "marked v3 query", spec=spec, embed_fn=lambda xs: [np.array([0, 1, 0, 0], dtype=np.float32)])
+        assert hit and np.allclose(got_v, vec)
     finally:
-        cr2.close()
-    st_rel = db.inspect_index_status(db_path=v3_rel_db, files=[f1], root=root, spec=e5, check_fts=True)
-    assert st_rel["pooling"] == "mean" and st_rel["embed_cache"] == 1 and st_rel["fts_ok"] is True
+        c4.close()
 

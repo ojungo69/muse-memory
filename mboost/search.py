@@ -58,17 +58,31 @@ def _is_trim_char(ch: str, chars: str) -> bool:
     return bool(nch) and all(c in chars for c in nch)
 
 
-def _strip_chars_nfkc(s: str, chars: str) -> str:
+def _strip_chars_nfkc(s: str, chars: str, *, left: bool = True, right: bool = True) -> str:
     start, end = 0, len(s)
-    while start < end and _is_trim_char(s[start], chars):
-        start += 1
-    while end > start and _is_trim_char(s[end - 1], chars):
-        end -= 1
+    if left:
+        while start < end and _is_trim_char(s[start], chars):
+            start += 1
+    if right:
+        while end > start and _is_trim_char(s[end - 1], chars):
+            end -= 1
     return s[start:end]
 
 
 def _fold(text: str | None) -> str:
     return unicodedata.normalize("NFKC", text).casefold() if text else ""
+
+
+def _fold_literal(text: str | None) -> str:
+    """NFKC + casefold + strip combining diacritical marks (U+0300..U+036F), preserving kana dakuten."""
+    if not text:
+        return ""
+    folded = _fold(text)
+    if folded.isascii():
+        return folded
+    decomp = unicodedata.normalize("NFD", folded)
+    stripped = "".join(ch for ch in decomp if not (0x0300 <= ord(ch) <= 0x036F))
+    return unicodedata.normalize("NFC", stripped)
 
 
 def _norm_since(since: str | datetime.date | None) -> str | None:
@@ -79,14 +93,16 @@ def _norm_since(since: str | datetime.date | None) -> str | None:
     return datetime.date.fromisoformat(raw).isoformat() if (raw := str(since).strip()) else None
 
 
-def _parse_query(query: str) -> tuple[list[str], list[str], list[str], list[str]]:
+def _parse_query_full(query: str) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
     trigram_phrases: list[str] = []
     word_terms: list[str] = []
     short_terms: list[str] = []
     folded: list[str] = []
+    literal_terms: list[str] = []
     seen_p: set[str] = set()
     seen_w: set[str] = set()
     seen_s: set[str] = set()
+    seen_l: set[str] = set()
 
     def _add_tri(item: str) -> None:
         if len(item) >= 3 and item not in seen_p:
@@ -107,6 +123,11 @@ def _parse_query(query: str) -> tuple[list[str], list[str], list[str], list[str]
             seen_s.add(term)
             short_terms.append(term)
 
+    def _add_literal(term: str) -> None:
+        if term and term not in seen_l:
+            seen_l.add(term)
+            literal_terms.append(term)
+
     for raw_tok in re.split(r"\s+", query.strip()):
         t = _strip_chars_nfkc(raw_tok, _TRIM_PUNCT)
         if not t:
@@ -124,12 +145,15 @@ def _parse_query(query: str) -> tuple[list[str], list[str], list[str], list[str]
         if not has_mixed_script:
             if _is_punct_sensitive(nt):
                 if len(nt) >= 3:
+                    _add_literal(nt)
                     _add_tri(nt)
                     if t != nt and len(t) >= 3:
                         _add_tri(t)
                 elif len(t) >= 3:
+                    _add_literal(nt)
                     _add_tri(t)
                 elif 1 <= len(ft) <= 2 and _WORD_CHAR_RE.search(nt):
+                    _add_literal(nt)
                     _add_short(ft)
             else:
                 _add_word(nt)
@@ -141,10 +165,18 @@ def _parse_query(query: str) -> tuple[list[str], list[str], list[str], list[str]
                     _add_tri(t)
             continue
 
-        non_mixed_parts = [p for raw in _MIXED_SCRIPT_RE.split(nt) if (p := _strip_chars_nfkc(raw, _BOUNDARY_SEPS))]
+        raw_parts = _MIXED_SCRIPT_RE.split(nt)
+        last_part = len(raw_parts) - 1
+        non_mixed_parts = [
+            p
+            for i, raw in enumerate(raw_parts)
+            if (p := _strip_chars_nfkc(raw, _BOUNDARY_SEPS, left=i > 0, right=i < last_part))
+        ]
         mixed_runs = _MIXED_SCRIPT_RE.findall(nt)
 
         if not any(_WORD_CHAR_RE.search(p) for p in non_mixed_parts):
+            if _is_punct_sensitive(nt):
+                _add_literal(nt)
             if not has_unspaced:
                 _add_word(nt)
             if len(nt) >= 3:
@@ -162,11 +194,12 @@ def _parse_query(query: str) -> tuple[list[str], list[str], list[str], list[str]
                 _add_short(ft)
             continue
 
-        # Mixed-script token (e.g., "eleve会議", "eleve-会議", "AI会議", "AI회의", "C++会議")
+        # Mixed-script token (e.g., "eleve会議", "eleve-会議", "AI会議", "AI회의", "C++会議", "--help会議")
         for part in non_mixed_parts:
             if not _WORD_CHAR_RE.search(part):
                 continue
             if _is_punct_sensitive(part):
+                _add_literal(part)
                 if len(part) >= 3:
                     _add_tri(part)
                 elif 1 <= len(part) <= 2:
@@ -201,7 +234,12 @@ def _parse_query(query: str) -> tuple[list[str], list[str], list[str], list[str]
                 if seg.isascii() and 1 <= len(seg) <= 2 and seg not in _EN_SHORT_STOPWORDS:
                     _add_short(seg)
 
-    return trigram_phrases, word_terms, short_terms, folded
+    return trigram_phrases, word_terms, short_terms, folded, literal_terms
+
+
+def _parse_query(query: str) -> tuple[list[str], list[str], list[str], list[str]]:
+    tri, words, shorts, folded, _ = _parse_query_full(query)
+    return tri, words, shorts, folded
 
 
 def _build_term_matcher(term: str) -> re.Pattern[str] | None:
@@ -218,6 +256,7 @@ def _score_terms_idf(
     allowed_ids: set[int] | None,
     allow_nfkc_fallback: bool = False,
     weight: float = SHORT_TERM_WEIGHT,
+    matched_by_term: dict[str, set[int]] | None = None,
 ) -> dict[int, float]:
     n_docs = len(allowed_ids) if allowed_ids is not None else conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     if n_docs <= 0 or not terms:
@@ -282,11 +321,13 @@ def _score_terms_idf(
         return {}
     out: dict[int, float] = {}
     for cid, ml, tl in cands:
-        if sc := sum(
-            idf * math.log1p(_count(t, tl) + 1.5 * _count(t, ml))
-            for t, idf in idfs.items()
-            if _has(t, tl) or _has(t, ml)
-        ):
+        sc = 0.0
+        for t, idf in idfs.items():
+            if _has(t, tl) or _has(t, ml):
+                if matched_by_term is not None:
+                    matched_by_term.setdefault(t, set()).add(cid)
+                sc += idf * math.log1p(_count(t, tl) + 1.5 * _count(t, ml))
+        if sc:
             out[cid] = weight * sc
     return out
 
@@ -316,11 +357,136 @@ def _query_fts(
     return {int(c): max(0.0, -float(r)) for c, r in rows}
 
 
+def _score_literal_terms_normalized(
+    conn: sqlite3.Connection,
+    literal_terms: Sequence[str],
+    *,
+    lim: int,
+    since_str: str | None,
+    allowed_ids: set[int] | None,
+    short_matched: dict[str, set[int]] | None = None,
+) -> dict[int, float]:
+    """Generate diacritic- and NFKC-folded candidates for literal punctuation terms and verify punctuation."""
+    if not literal_terms:
+        return {}
+    n_docs = len(allowed_ids) if allowed_ids is not None else conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+    if n_docs <= 0:
+        return {}
+
+    term_entries: list[tuple[str, str, str, re.Pattern[str] | None]] = []
+    seen_flit: set[str] = set()
+    for lit in literal_terms:
+        flit = _fold_literal(lit)
+        if not flit or flit in seen_flit:
+            continue
+        seen_flit.add(flit)
+        term_entries.append((lit, _fold(lit), flit, _build_term_matcher(flit)))
+    if not term_entries:
+        return {}
+
+    has_nfkc = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks_nfkc'").fetchone())
+    cand_ids: set[int] = set()
+
+    # 1. Diacritic-folding phrase candidates from chunks_fts_words (per literal term to avoid decoy starvation)
+    for lit, _, flit, _ in term_entries:
+        phrases: list[str] = []
+        for form in (lit, flit):
+            runs = _UNICODE_WORD_RUN_RE.findall(form)
+            if runs and (p := " ".join(runs)) not in phrases:
+                phrases.append(p)
+        if phrases:
+            cand_ids.update(_query_fts(conn, "chunks_fts_words", phrases, lim, allowed_ids))
+
+    # 2. Compatibility-folded candidates from sparse chunks_nfkc
+    if has_nfkc:
+        like_terms: list[str] = []
+        seen_lt: set[str] = set()
+        for _, nlit, flit, _ in term_entries:
+            for form in (nlit, flit):
+                if form and form not in seen_lt:
+                    seen_lt.add(form)
+                    like_terms.append(form)
+        if like_terms:
+            n_like = " OR ".join("(n.text_fold LIKE ? ESCAPE '\\' OR n.meta_fold LIKE ? ESCAPE '\\')" for _ in like_terms)
+            n_params: list = []
+            for t in like_terms:
+                pat = "%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                n_params.extend((pat, pat))
+            n_where = f"({n_like})" + (" AND c.doc_date != '' AND c.doc_date >= ?" if since_str else "")
+            if since_str:
+                n_params.append(since_str)
+            for (cid,) in conn.execute(
+                f"SELECT c.id FROM chunks_nfkc n JOIN chunks c ON c.id = n.chunk_id WHERE {n_where}",
+                n_params,
+            ):
+                cid_i = int(cid)
+                if allowed_ids is None or cid_i in allowed_ids:
+                    cand_ids.add(cid_i)
+
+    if not cand_ids:
+        return {}
+
+    id_list = sorted(cand_ids)
+    rows: list[tuple[int, str, str, str, str]] = []
+    for i in range(0, len(id_list), 500):
+        batch = id_list[i : i + 500]
+        ph = ",".join("?" for _ in batch)
+        sql = f"SELECT id, meta, text FROM chunks WHERE id IN ({ph})"
+        params: list = list(batch)
+        if since_str:
+            sql += " AND doc_date != '' AND doc_date >= ?"
+            params.append(since_str)
+        for cid, m, tx in conn.execute(sql, params):
+            m_s, tx_s = m or "", tx or ""
+            rows.append((int(cid), m_s, tx_s, _fold_literal(m_s), _fold_literal(tx_s)))
+    if not rows:
+        return {}
+
+    out: dict[int, float] = {}
+    for lit, _, flit, rx in term_entries:
+        def _count(s: str) -> int:
+            return len(rx.findall(s)) if rx is not None else s.count(flit)
+
+        def _has(s: str) -> bool:
+            return bool(rx.search(s)) if rx is not None else (flit in s)
+
+        raw_ascii_lit = lit.translate(db._ASCII_LOWER_TRANS)
+        short_hits = short_matched.get(lit.casefold(), set()) if (len(lit) < 3 and short_matched) else set()
+        matched_rows: list[tuple[int, str, str, str, str]] = []
+        has_norm_only = False
+        for row in rows:
+            cid, m_s, tx_s, ml, tl = row
+            if _has(tl) or _has(ml):
+                matched_rows.append(row)
+                if not has_norm_only:
+                    if len(lit) >= 3:
+                        raw_hit = (
+                            raw_ascii_lit in tx_s.translate(db._ASCII_LOWER_TRANS)
+                            or raw_ascii_lit in m_s.translate(db._ASCII_LOWER_TRANS)
+                        )
+                    else:
+                        raw_hit = cid in short_hits
+                    if not raw_hit:
+                        has_norm_only = True
+
+        if not matched_rows or not has_norm_only:
+            continue
+
+        idf = math.log((n_docs + 1.0) / (len(matched_rows) + 0.5)) + 1.0
+        for cid, _, _, ml, tl in matched_rows:
+            if len(lit) < 3 and cid in short_hits:
+                continue
+            sc = idf * math.log1p(_count(tl) + 1.5 * _count(ml))
+            if sc > 0.0:
+                out[cid] = out.get(cid, 0.0) + sc
+    return out
+
+
 def _lexical_search(
     conn: sqlite3.Connection, query: str, pool: int, *, since_str: str | None, allowed_ids: set[int] | None
 ) -> tuple[list[tuple[int, float, float, float]], int]:
-    trigram_phrases, word_terms, short_terms, folded = _parse_query(query)
-    lim = max(pool * 4, 240) if short_terms else pool
+    trigram_phrases, word_terms, short_terms, folded, literal_terms = _parse_query_full(query)
+    lim = max(pool * 4, 240) if (short_terms or literal_terms) else pool
     word_pos = _query_fts(conn, "chunks_fts_words", word_terms, lim, allowed_ids)
     tri_pos = _query_fts(conn, "chunks_fts", trigram_phrases, lim, allowed_ids)
 
@@ -329,26 +495,57 @@ def _lexical_search(
         if sc > fts_pos.get(cid, 0.0):
             fts_pos[cid] = sc
 
-    is_fallback = not short_terms and not fts_pos
-    scan_terms = short_terms or (list(dict.fromkeys(folded))[:5] if is_fallback else [])
-    short_pos = (
+    short_matched: dict[str, set[int]] = {}
+    short_only_pos = (
         _score_terms_idf(
             conn,
-            scan_terms,
+            short_terms,
             since_str=since_str,
             allowed_ids=allowed_ids,
             allow_nfkc_fallback=not fts_pos,
-            weight=1.0 if is_fallback else SHORT_TERM_WEIGHT,
+            weight=SHORT_TERM_WEIGHT,
+            matched_by_term=short_matched,
         )
-        if scan_terms
+        if short_terms
         else {}
     )
+    lit_pos = (
+        _score_literal_terms_normalized(
+            conn,
+            literal_terms,
+            lim=lim,
+            since_str=since_str,
+            allowed_ids=allowed_ids,
+            short_matched=short_matched,
+        )
+        if literal_terms
+        else {}
+    )
+    is_fallback = not short_terms and not fts_pos and not lit_pos
+    fallback_terms = list(dict.fromkeys(folded))[:5] if is_fallback else []
+    fallback_pos = (
+        _score_terms_idf(
+            conn,
+            fallback_terms,
+            since_str=since_str,
+            allowed_ids=allowed_ids,
+            allow_nfkc_fallback=True,
+            weight=1.0,
+        )
+        if fallback_terms
+        else {}
+    )
+    short_pos: dict[int, float] = dict(short_only_pos)
+    for extra in (lit_pos, fallback_pos):
+        for cid, sc in extra.items():
+            short_pos[cid] = short_pos.get(cid, 0.0) + sc
+
     combined = dict(fts_pos)
     for cid, sc in short_pos.items():
         combined[cid] = combined.get(cid, 0.0) + sc
     ranked = sorted(combined.items(), key=lambda kv: (-kv[1], kv[0]))[:pool]
-    if is_fallback and scan_terms:
-        n_units = max(1, len(scan_terms))
+    if is_fallback and fallback_terms:
+        n_units = max(1, len(fallback_terms))
     else:
         n_units = max(1, len({_fold(x) for x in trigram_phrases} | {_fold(x) for x in word_terms} | set(short_terms)))
     return [(cid, sc, fts_pos.get(cid, 0.0), short_pos.get(cid, 0.0)) for cid, sc in ranked], n_units

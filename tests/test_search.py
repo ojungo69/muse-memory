@@ -1,6 +1,7 @@
 """Offline tests for mboost.search (FTS5 trigram + 1-2 char IDF, RRF, filters, --fts-only)."""
 from __future__ import annotations
 
+import sqlite3
 import subprocess
 import sys
 
@@ -639,13 +640,16 @@ def test_script_boundary_punctuation_compound_and_mixed_segments(tmp_path):
         "memory/2026-12-06.md": "# CPP\nC++ compiler migration note.\n",
         "memory/2026-12-07.md": "# CSharp\nC# service guide.\n",
         "memory/2026-12-08.md": "# PlainC\nC note.\n",
+        "memory/2026-12-09.md": "# PlusCompound\n서울+부산 통합 노선 안내.\n",
     }
     db_path, spec, _ = _setup_corpus(tmp_path, docs)
     conn = db.open_db(db_path)
     try:
-        # Hyphen between Hangul runs stays a compound query (no separate Seoul/Busan hits)
+        # Hyphen and plus between Hangul runs stay compound queries (no separate Seoul/Busan hits)
         r_ko = search.hybrid_search(conn, "서울-부산", fts_only=True, spec=spec)
         assert [r["path"] for r in r_ko] == ["memory/2026-12-01.md"]
+        r_ko_plus = search.hybrid_search(conn, "서울+부산", fts_only=True, spec=spec)
+        assert [r["path"] for r in r_ko_plus] == ["memory/2026-12-09.md"]
 
         # Script-boundary separator trimmed from Latin word segment while rejecting substring decoy
         r_fr = search.hybrid_search(conn, "eleve-会議", fts_only=True, spec=spec)
@@ -678,6 +682,108 @@ def test_literal_punctuation_identifiers_beat_word_only_decoys(tmp_path):
         for q in ("v2.0", "utf-8", "oauth_token"):
             hits = search.hybrid_search(conn, q, fts_only=True, spec=spec)
             assert [h["path"] for h in hits] == ["memory/2026-12-01.md"], (q, hits)
+    finally:
+        conn.close()
+
+
+def test_read_snapshot_and_search_close_transaction_under_autocommit(tmp_path):
+    if not hasattr(sqlite3, "LEGACY_TRANSACTION_CONTROL"):
+        pytest.skip("sqlite3 autocommit=True requires Python 3.12+")
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-09.md"
+    f1.write_text("# Zebra\nZebra stripes field note.\n", encoding="utf-8")
+    db_path = tmp_path / "autocommit.db"
+    spec = _spec(4)
+    embed_fn = lambda xs: [np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32) for _ in xs]
+
+    db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    cw = db.open_db(db_path, write=True)
+    cw.close()
+
+    conn = sqlite3.connect(db_path, autocommit=True)
+    try:
+        hits1 = search.hybrid_search(conn, "zebra", spec=spec, embed_fn=embed_fn)
+        assert hits1 and hits1[0]["heading"] == "Zebra"
+        assert not conn.in_transaction
+        _, hit_cached = db.get_cached_query_embedding(
+            conn, "zebra", spec=spec, embed_fn=lambda xs: [np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)]
+        )
+        assert hit_cached and not conn.in_transaction
+
+        f1.write_text("# Rhinoceros\nRhinoceros horn field note.\n", encoding="utf-8")
+        db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+
+        # Same autocommit connection must see the newly published generation, not the old snapshot
+        hits2 = search.hybrid_search(conn, "rhinoceros", fts_only=True, spec=spec)
+        assert hits2 and hits2[0]["heading"] == "Rhinoceros"
+        assert not conn.in_transaction
+    finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        conn.close()
+
+
+def test_script_boundary_trimming_preserves_outer_identifier_punctuation(tmp_path):
+    docs = {
+        "memory/2026-12-01.md": "# Flags\nUse --help option, _id column, and foo_ helper.\n",
+        "memory/2026-12-02.md": "# Plain\nNeed help with id lookup and foo notes.\n",
+    }
+    db_path, spec, _ = _setup_corpus(tmp_path, docs)
+    conn = db.open_db(db_path)
+    try:
+        _, words_help, _, _ = search._parse_query("--help会議")
+        _, words_id, _, _ = search._parse_query("_id会議")
+        assert "help" not in words_help
+        assert "id" not in words_id
+
+        for q in ("--help会議", "--help-会議", "_id会議", "会議foo_"):
+            hits = search.hybrid_search(conn, q, fts_only=True, spec=spec)
+            assert [h["path"] for h in hits] == ["memory/2026-12-01.md"], (q, hits)
+    finally:
+        conn.close()
+
+
+def test_literal_punctuation_matches_diacritics_and_compatibility_without_decoys(tmp_path):
+    docs = {
+        "memory/2026-12-01.md": "# CafeHyphen\nVisited café-bar downtown.\n",
+        "memory/2026-12-02.md": "# CafeDecoy\ncafe bar menu.\n",
+        "memory/2026-12-03.md": "# API\nAPI design notes.\n",
+        "memory/2026-12-04.md": "# OAuthFW\nHandles oauth＿token rotation.\n",
+        "memory/2026-12-05.md": "# OAuthDecoy\noauth token note.\n",
+        "memory/2026-12-06.md": "# V2FW\nMigrated to ｖ２．０ runtime.\n",
+        "memory/2026-12-07.md": "# V2Decoy\nv2 0 release.\n",
+        "memory/2026-12-08.md": "# CSharpFW\nＣ＃ service handbook.\n",
+        "memory/2026-12-09.md": "# CDecoy\nC note.\n",
+        "memory/2026-12-10.md": "# AsciiHyphen\nChecked resume-kit notes.\n",
+    }
+    db_path, spec, _ = _setup_corpus(tmp_path, docs)
+    conn = db.open_db(db_path)
+    try:
+        # Diacritic literal match without space-separated decoy
+        r_cafe = search.hybrid_search(conn, "cafe-bar", fts_only=True, spec=spec)
+        assert [h["path"] for h in r_cafe] == ["memory/2026-12-01.md"]
+
+        # Reverse diacritic (accented query -> ASCII hyphenated doc)
+        r_rev = search.hybrid_search(conn, "résumé-kit", fts_only=True, spec=spec)
+        assert [h["path"] for h in r_rev] == ["memory/2026-12-10.md"]
+
+        # Compatibility literal match survives even when another term ("API") hits FTS
+        r_oauth = search.hybrid_search(conn, "API oauth_token", fts_only=True, spec=spec)
+        oauth_paths = {h["path"] for h in r_oauth}
+        assert {"memory/2026-12-03.md", "memory/2026-12-04.md"} <= oauth_paths
+        assert "memory/2026-12-05.md" not in oauth_paths
+
+        r_v2 = search.hybrid_search(conn, "API v2.0", fts_only=True, spec=spec)
+        v2_paths = {h["path"] for h in r_v2}
+        assert {"memory/2026-12-03.md", "memory/2026-12-06.md"} <= v2_paths
+        assert "memory/2026-12-07.md" not in v2_paths
+
+        r_cs = search.hybrid_search(conn, "API C#", fts_only=True, spec=spec)
+        cs_paths = {h["path"] for h in r_cs}
+        assert {"memory/2026-12-03.md", "memory/2026-12-08.md"} <= cs_paths
+        assert "memory/2026-12-09.md" not in cs_paths
     finally:
         conn.close()
 

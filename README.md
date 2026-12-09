@@ -115,7 +115,7 @@ Run `mboost models` (or `mboost models --json`) to inspect all built-in presets,
 
 ## Hybrid Search Architecture
 
-### 1. Dual External-Content FTS5 + Script-Aware Routing (Schema v3)
+### 1. Dual External-Content FTS5 + Script-Aware Routing (Schema v4)
 
 Single-tokenizer FTS5 fails on either unspaced Asian scripts or Latin/European languages. `muse-memory` maintains **two external-content FTS5 virtual tables** backed by the single `chunks` table (zero duplicated text storage):
 
@@ -227,7 +227,7 @@ Reload and enable the `mboost-index.timer` unit through your systemd user manage
 
 ## Limitations & Upgrading
 
-- **Upgrading from v0.1.0 (schema v2 → v3), pre-pooling v3 indexes, or switching models**: `mboost index` automatically detects schema version, missing pooling metadata, or model/dimension/pooling changes and executes an atomic staged full rebuild. `mboost search` prints a clear rebuild instruction until `mboost index` is run. Query cache rows (`embed_cache`) migrate automatically for schema v2 and built-in v0.2.0 mean-pooled presets, while ambiguous unmarked custom v3 caches (whose original pooling cannot be verified) are invalidated and recomputed on demand.
+- **Upgrading from schema v2/v3 or switching models**: `mboost index` automatically detects schema version (v2/v3 → v4), missing pooling metadata, or model/dimension/pooling changes and executes an atomic staged full rebuild. `mboost search` prints a clear rebuild instruction until `mboost index` is run. Query cache rows (`embed_cache`) migrate automatically from schema v2 (mean-pooled) and pooling-marked v3 indexes, while unmarked v3 caches (whose original pooling cannot be verified) are invalidated and recomputed on demand.
 - **Chunk sizing (`max_chunk_chars`)**: Defaults to `1200` characters. For dense CJK or code-heavy corpora indexed with 512-token Transformer models (`multilingual-e5-small`, `ruri-v3-30m`), setting `max_chunk_chars = 900` (or `1000`) in `mboost.toml` avoids tail token truncation.
 - **Heuristics language coverage**: Default `mboost lint` (`mode=conventions`, `⏳ OPEN` / `✅ DONE`) is language-agnostic. Opt-in `--heuristics` covers English and Japanese pending/completion/stale wordings.
 - **Single-user local UTF-8 POSIX scope**: Designed for plain local filesystem paths on single-user machines (not remote SQLite URI/VFS paths or multi-tenant shared filesystems).

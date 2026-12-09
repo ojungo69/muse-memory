@@ -498,3 +498,34 @@ def test_cli_models_active_flag_and_fts_only_model_mismatch(tmp_path, monkeypatc
     assert exc.value.code == 1
     assert "model/dim" in capsys.readouterr().err
 
+
+def test_cli_blank_query_fast_path_validates_schema(tmp_path, monkeypatch, capsys):
+    import sqlite3
+
+    corpus = tmp_path / "vault"
+    (corpus / "memory").mkdir(parents=True)
+    (corpus / ".mboost").mkdir(parents=True)
+    (corpus / "memory" / "2026-12-09.md").write_text("# Note\nHello.\n", encoding="utf-8")
+    db_path = corpus / ".mboost" / "index.db"
+
+    # Legacy/invalid DB must fail schema validation even for blank queries on --no-stale-check fast path
+    c = sqlite3.connect(db_path)
+    c.execute("CREATE TABLE legacy(x TEXT)")
+    c.commit()
+    c.close()
+
+    for extra in (["--no-stale-check", "--fts-only"], ["--no-stale-check"]):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(["search", " ", *extra, "--root", str(corpus)])
+        assert exc.value.code == 1
+        cap = capsys.readouterr()
+        assert cap.out == ""
+        assert "schema" in cap.err.lower()
+
+    # Valid v4 index returns "No matches." cleanly for blank query on fast path
+    _patch_offline_embeddings(monkeypatch, corpus / ".mboost" / "model-cache")
+    cli.main(["index", "--full", "--root", str(corpus)])
+    capsys.readouterr()
+    cli.main(["search", " ", "--no-stale-check", "--fts-only", "--root", str(corpus)])
+    assert capsys.readouterr().out.strip() == "No matches."
+

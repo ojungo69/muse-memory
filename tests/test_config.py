@@ -33,7 +33,7 @@ def test_default_layout_and_zero_env_mutation(tmp_path, monkeypatch):
     assert cfg.lint_ack_file == root / ".mboost" / "lint-ack.json"
     assert cfg.model_key == "multilingual-e5-small"
     assert cfg.model_spec.dim == 384
-    assert config.SCHEMA_VERSION == 3
+    assert config.SCHEMA_VERSION == 4
     assert {"bank", "index", ".mboost", ".git"} <= cfg.excluded_dirs
     assert [chunking.rel_display(p, root=cfg.root) for p in chunking.target_files(cfg)] == [
         "MEMORY.md",

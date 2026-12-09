@@ -5,7 +5,6 @@ import contextlib
 import datetime
 import hashlib
 import os
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -57,24 +56,9 @@ def _legacy_cache_model_key(spec: config.ModelSpec) -> str:
     return f"{spec.name}|{spec.dim}d|{spec.query_prefix}"
 
 
-def _can_migrate_legacy_cache(old_schema: str | None, old_meta: dict[str, str], sp: config.ModelSpec) -> bool:
-    if old_schema == "2":
-        return sp.pooling == "mean"
-    if old_schema != "3":
-        return False
-    old_pooling = old_meta.get("pooling")
-    if old_pooling is not None:
-        return old_pooling == sp.pooling
-    # Unmarked v3 (released v0.2.0): only shipped mean-pooled presets have an established
-    # original pooling; custom unmarked v3 indexes are ambiguous and their caches are invalidated.
-    if sp.pooling != "mean":
-        return False
-    if old_meta.get("model_name") != sp.name or old_meta.get("dim") != str(sp.dim):
-        return False
-    return any(
-        p.name == sp.name and p.dim == sp.dim and p.query_prefix == sp.query_prefix and p.pooling == "mean"
-        for p in config.get_model_specs().values()
-    )
+def _can_migrate_legacy_cache(old_schema: str | None, sp: config.ModelSpec) -> bool:
+    # Only schema v2 predates CLS pooling; unmarked v3 caches have unprovable pooling and are invalidated.
+    return old_schema == "2" and sp.pooling == "mean"
 
 
 def _is_fs_db(db_path: Path | str) -> bool:
@@ -125,7 +109,7 @@ def read_snapshot(conn: sqlite3.Connection) -> Iterator[bool]:
     finally:
         if conn.in_transaction:
             with contextlib.suppress(sqlite3.Error):
-                conn.rollback()
+                conn.execute("ROLLBACK")
 
 
 def require_current_schema(
@@ -169,8 +153,14 @@ def require_current_schema(
     return meta
 
 
-def init_db(conn: sqlite3.Connection, spec: config.ModelSpec, *, full: bool = False) -> None:
-    if not conn.in_transaction:
+def init_db(
+    conn: sqlite3.Connection,
+    spec: config.ModelSpec,
+    *,
+    full: bool = False,
+    preserve_journal_mode: bool = False,
+) -> None:
+    if not conn.in_transaction and not preserve_journal_mode:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
     if full:
@@ -301,23 +291,44 @@ def _backup_with_deadline(src: sqlite3.Connection, dst: sqlite3.Connection) -> N
 
 
 def _quarantine_and_replace(stage_path: Path, target_path: Path) -> None:
+    targets = [target_path] + [Path(f"{target_path}{s}") for s in ("-wal", "-shm", "-journal")]
+    for src in targets:
+        if not src.is_symlink() and src.is_dir():
+            raise IsADirectoryError(f"Refusing to quarantine directory at SQLite path: {src}")
     config.align_permissions(stage_path, target_path)
     qdir = Path(tempfile.mkdtemp(dir=str(target_path.parent), prefix=f".{target_path.name}.corrupt-"))
     moved: list[tuple[Path, Path]] = []
     try:
-        for src in [target_path] + [Path(f"{target_path}{s}") for s in ("-wal", "-shm", "-journal")]:
+        for src in targets:
             if src.exists() or src.is_symlink():
                 dst = qdir / src.name
                 os.replace(src, dst)
                 moved.append((src, dst))
         os.replace(stage_path, target_path)
-    except BaseException:
+    except BaseException as exc:
+        restore_failed: list[str] = []
         for src, dst in reversed(moved):
-            with contextlib.suppress(OSError):
+            try:
                 os.replace(dst, src)
-        shutil.rmtree(qdir, ignore_errors=True)
+            except OSError as rest_exc:
+                restore_failed.append(f"{src.name}: {rest_exc}")
+        if restore_failed:
+            msg = (
+                f"Failed to replace {target_path} and failed to restore quarantined files "
+                f"({'; '.join(restore_failed)}); quarantined copies retained at {qdir}"
+            )
+            if isinstance(exc, Exception):
+                raise OSError(msg) from exc
+            print(f"index: {msg}", file=sys.stderr)
+            raise
+        with contextlib.suppress(OSError):
+            qdir.rmdir()
         raise
-    shutil.rmtree(qdir, ignore_errors=True)
+    for _, dst in moved:
+        with contextlib.suppress(OSError):
+            dst.unlink()
+    with contextlib.suppress(OSError):
+        qdir.rmdir()
 
 
 def index_files(
@@ -372,6 +383,7 @@ def index_files(
             os.close(fd)
             stage_path = Path(sname)
 
+        existing_fs_db = _is_fs_db(target_db) and Path(target_db).exists()
         n_new = n_reused = total = 0
         gone_paths, todo, current_paths = [], [], set()
         try:
@@ -381,11 +393,23 @@ def index_files(
                     conn.execute(f"PRAGMA page_size={target_page_size}")
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
+            elif existing_fs_db:
+                conn = open_db(target_db, write=False)
+                if str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal":
+                    conn.execute("PRAGMA synchronous=NORMAL")
             else:
                 conn = open_db(target_db, write=True)
+            need_init = full
             if not full:
-                require_current_schema(conn, spec=sp, check_model=True, allow_empty=True)
-            init_db(conn, sp, full=full)
+                meta = require_current_schema(conn, spec=sp, check_model=True, allow_empty=True)
+                if not meta:
+                    need_init = True
+                else:
+                    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    if not {"files", "embed_cache"}.issubset(tables):
+                        need_init = True
+            if need_init:
+                init_db(conn, sp, full=full, preserve_journal_mode=existing_fs_db and stage_path is None)
 
             known = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT path, mtime, size FROM files")}
             for p in file_list:
@@ -511,7 +535,7 @@ def index_files(
                                     for r in old.execute("SELECT model, text_hash, embedding, updated_at FROM embed_cache WHERE model=?", (mkey,))
                                     if isinstance(r[2], (bytes, bytearray, memoryview)) and len(r[2]) == exp
                                 ]
-                                if _can_migrate_legacy_cache(old_schema, old_meta, sp):
+                                if _can_migrate_legacy_cache(old_schema, sp):
                                     rows.extend(
                                         (mkey, r[1], r[2], r[3])
                                         for r in old.execute("SELECT model, text_hash, embedding, updated_at FROM embed_cache WHERE model=?", (legacy_mkey,))
