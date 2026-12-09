@@ -131,7 +131,7 @@ Single-tokenizer FTS5 fails on either unspaced Asian scripts or Latin/European l
   - `w_FTS = 0.35 + 1.45 * conf` (range `[0.35, 1.80]`), `k = 20`, `0.30` relative BM25 factor
   - Vector contribution scales by `0.75 + 0.25 * (cos / max_cos)` (`HYBRID_REL_VEC_MIX = 0.25`)
   - Exact keyword matches keep full lexical priority, while weak/incidental lexical overlap yields cleanly to strong semantic paraphrase matches.
-- **Ranking diagnostics (`--explain`)**: Pass `mboost search "..." --explain` (or `--explain --json`) to inspect per-result `rrf`, `fts`, `vec`, `fts_weight`, `fts_bm25`, `fts_rank`, `vec_sim`, and `vec_rank`.
+- **Ranking diagnostics (`--explain`)**: Pass `mboost search "..." --explain` (or `--explain --json`) to inspect per-result `rrf`, `fts`, `vec`, `fts_weight`, `fts_bm25`, `fts_short_idf`, `fts_rank`, `vec_sim`, and `vec_rank`.
 - **Single-connection fast path (`--no-stale-check`)**: `mboost search` opens `index.db` once and uses a lightweight `files` staleness probe without `COUNT(*)` overhead; pass `--no-stale-check` in tight agent loops to skip per-query corpus `stat()` walks entirely.
 - **Metadata injection & pre-filters**: `[rel_path | H1 > H2 | YYYY-MM-DD]` is indexed in FTS `meta` and prepended to embedded text while keeping `chunks.text` raw. `--since` and `--path` pre-filter candidate IDs before FTS5 and pre-allocated NumPy dot-product scoring.
 - **Query embedding cache (`embed_cache`)**: Repeated queries reuse cached normalized vectors inside `index.db` (preserved across `index --full` staged rebuilds for the same model).

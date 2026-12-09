@@ -255,3 +255,28 @@ def test_lint_with_app_config_acks_and_heuristics_only_action_report(tmp_path):
     assert data_no_ack["acked_count"] == 0
     assert len(data_no_ack["candidates"]) == 1
 
+
+def test_lint_today_date_min_and_30d_stale_boundary(tmp_path):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f = mem / "0001-01-01.md"
+    f.write_text(
+        "# Early\n"
+        "- ⏳ OPEN (due: 0001-01-05) Early milestone\n"
+        "- Still unconfirmed earliest status.\n",
+        encoding="utf-8",
+    )
+
+    # 0001-01-01 must not raise OverflowError in conventions or heuristics mode
+    d_conv = lint.collect_lint(today=datetime.date(1, 1, 1), files=[f], root=root)
+    assert len(d_conv["upcoming_open"]) == 1 and d_conv["stale"] == []
+
+    d_heur = lint.collect_lint(today=datetime.date(1, 1, 1), files=[f], root=root, heuristics=True)
+    assert d_heur["stale"] == []
+
+    # 29 days later -> not stale; 30 days later -> stale
+    assert lint.collect_lint(today=datetime.date(1, 1, 30), files=[f], root=root, heuristics=True)["stale"] == []
+    d_30 = lint.collect_lint(today=datetime.date(1, 1, 31), files=[f], root=root, heuristics=True)
+    assert len(d_30["stale"]) == 1
+

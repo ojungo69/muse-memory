@@ -73,7 +73,6 @@ def collect_lint(
     display_root = root if root is not None else (app_cfg.root if app_cfg is not None else None)
     file_list = list(chunking.target_files(app_cfg) if files is None else files)
     today = datetime.date.today() if today is None else today
-    stale_cutoff = today - datetime.timedelta(days=30)
     run_heur = bool(heuristics) and not bool(only_open)
     excluded_done, candidates, upcoming_open, stale = 0, [], [], []
 
@@ -159,7 +158,7 @@ def collect_lint(
                 continue
             obs = max((d for d, _ in clean_dated if d <= today), default=None)
             ref = max(ctx_date, obs) if (ctx_date and obs) else (ctx_date or obs)
-            if ref is not None and ref <= stale_cutoff:
+            if ref is not None and (today - ref).days >= 30:
                 if (sm := list(STALE_RE.finditer(line))) and not is_completed_line(line, after_pos=sm[-1].start()):
                     stale.append({
                         **base,

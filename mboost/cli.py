@@ -142,9 +142,10 @@ def cmd_search(args, cfg: config.AppConfig) -> None:
                 fr = f"#{ex['fts_rank']}" if ex["fts_rank"] is not None else "-"
                 vr = f"#{ex['vec_rank']}" if ex["vec_rank"] is not None else "-"
                 vs = f"{ex['vec_sim']:.4f}" if ex["vec_sim"] is not None else "-"
+                idf_part = f", idf={ex['fts_short_idf']:.2f}" if ex.get("fts_short_idf") else ""
                 exp_line = (
                     f"   explain: rrf={ex['rrf']:.4f} "
-                    f"(fts={ex['fts']:.4f} [{fr}, bm25={ex['fts_bm25']:.2f}, w={ex['fts_weight']:.2f}]"
+                    f"(fts={ex['fts']:.4f} [{fr}, bm25={ex['fts_bm25']:.2f}{idf_part}, w={ex['fts_weight']:.2f}]"
                     f" + vec={ex['vec']:.4f} [{vr}, cos={vs}])\n"
                 )
             print(
@@ -225,9 +226,12 @@ def cmd_lint(args, cfg: config.AppConfig) -> None:
 
     today_val = None
     if args.today is not None:
+        raw_today = args.today.strip()
         try:
-            today_val = datetime.date.fromisoformat(args.today.strip())
+            today_val = datetime.date.fromisoformat(raw_today)
         except ValueError:
+            today_val = None
+        if today_val is None or today_val.isoformat() != raw_today:
             _die(f"Invalid --today date (expected YYYY-MM-DD): {args.today}", 2)
     try:
         data = lint.collect_lint(

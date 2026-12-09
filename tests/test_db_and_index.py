@@ -142,7 +142,7 @@ def test_embed_cache_hit_preservation_corrupt_blob_and_readonly(tmp_path):
 
     # Corrupt short blob -> treated as miss and overwritten
     conn = db.open_db(db_path, write=True)
-    mkey = f"{spec.name}|{spec.dim}d|{spec.query_prefix}"
+    mkey = db._cache_model_key(spec)
     qhash = hashlib.sha256("壊れキャッシュ".encode("utf-8")).hexdigest()
     conn.execute("INSERT INTO embed_cache VALUES (?,?,?,?)", (mkey, qhash, b"short", "2026-11-28"))
     conn.commit()
@@ -339,4 +339,199 @@ def test_dual_fts_incremental_update_and_delete_stay_in_sync(tmp_path):
     finally:
         conn.close()
     assert db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)["fts_ok"] is True
+
+
+def test_v2_to_v3_upgrade_with_open_wal_reader_and_pending_wal(tmp_path, monkeypatch):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-09.md"
+    f1.write_text("# Upgraded\nClean v3 note after concurrent WAL upgrade.\n", encoding="utf-8")
+    db_path = tmp_path / "index.db"
+    spec = _dummy_spec(8)
+    embed_fn, _ = _dummy_embed(8)
+
+    # Populate a v2 WAL database with uncheckpointed WAL frames
+    c = sqlite3.connect(db_path)
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA wal_autocheckpoint=0")
+    c.executescript(
+        "CREATE TABLE index_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "CREATE TABLE files(path TEXT PRIMARY KEY, mtime REAL, size INTEGER);"
+        "CREATE TABLE chunks(id INTEGER PRIMARY KEY, path TEXT NOT NULL, heading TEXT NOT NULL,"
+        " heading_path TEXT NOT NULL DEFAULT '', doc_date TEXT NOT NULL DEFAULT '', start_line INTEGER NOT NULL,"
+        " meta TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, embedding BLOB NOT NULL);"
+        "CREATE VIRTUAL TABLE chunks_fts USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='trigram');"
+        "INSERT INTO index_meta VALUES ('schema_version', '2'), ('model_name', 'example/dummy'), ('dim', '8');"
+    )
+    c.commit()
+    c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    blob = np.ones(8, dtype=np.float32).tobytes()
+    for i in range(1, 26):
+        txt = f"Legacy v2 body entry {i} " * 15
+        c.execute(
+            "INSERT INTO chunks VALUES (?,?,?,?,?,?,?,?,?)",
+            (i, "memory/2026-12-01.md", f"H{i}", f"H{i}", "2026-12-01", i, f"[m{i}]", txt, blob),
+        )
+        c.execute("INSERT INTO chunks_fts(rowid, meta, text) VALUES (?,?,?)", (i, f"[m{i}]", txt))
+    c.commit()
+
+    # Hold a v2 read snapshot open on the pending WAL
+    v2_reader = sqlite3.connect(db_path)
+    v2_reader.execute("BEGIN")
+    assert v2_reader.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 25
+    c.close()
+    wal_path = tmp_path / "index.db-wal"
+    assert wal_path.exists() and wal_path.stat().st_size > 0
+
+    # Deterministically catch any regression back to os.replace() while an old WAL exists
+    real_replace = os.replace
+    interleaved_conns: list[sqlite3.Connection] = []
+
+    def guarded_replace(src, dst):
+        real_replace(src, dst)
+        if os.path.abspath(str(dst)) == str(db_path.resolve()):
+            inter = db.open_db(db_path, write=True)
+            interleaved_conns.append(inter)
+            inter.execute("SELECT COUNT(*) FROM chunks").fetchone()
+
+    monkeypatch.setattr(os, "replace", guarded_replace)
+
+    # Concurrent reader polling during upgrade must never hit corruption
+    stop_evt = threading.Event()
+    reader_errors: list[Exception] = []
+
+    def poll_reader():
+        while not stop_evt.is_set():
+            r = db.open_db(db_path)
+            try:
+                sv = r.execute("SELECT value FROM index_meta WHERE key='schema_version'").fetchone()[0]
+                cnt = r.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+                assert (sv, cnt) in {("2", 25), ("3", 1)}
+            except Exception as exc:
+                reader_errors.append(exc)
+                return
+            finally:
+                r.close()
+
+    poller = threading.Thread(target=poll_reader)
+    poller.start()
+    try:
+        res = db.index_files(full=False, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+        assert res["total_chunks"] == 1
+        # Open a second connection while the v2 reader is still open
+        live = db.open_db(db_path)
+        try:
+            assert live.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+            meta = db.require_current_schema(live, spec=spec, check_model=True)
+            assert meta["schema_version"] == "3"
+            assert live.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 1
+        finally:
+            live.close()
+        # Original v2 reader still sees its consistent snapshot
+        assert v2_reader.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 25
+    finally:
+        stop_evt.set()
+        poller.join()
+        for ic in interleaved_conns:
+            ic.close()
+        v2_reader.close()
+
+    assert reader_errors == []
+    assert not list(tmp_path.glob("*.rebuild-*.tmp"))
+    st = db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)
+    assert st["schema_version"] == 3 and st["chunks"] == 1 and st["fts_ok"] is True
+
+
+def test_pooling_change_identity_cache_isolation_and_v2_cache_migration(tmp_path):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-09.md"
+    f1.write_text("# Pooling\nVector pooling identity check.\n", encoding="utf-8")
+
+    spec_mean = config.ModelSpec("same", "example/same", "example/same", "m.onnx", "tok.json", dim=4, pooling="mean")
+    spec_cls = config.ModelSpec("same", "example/same", "example/same", "m.onnx", "tok.json", dim=4, pooling="cls")
+    ef_mean = lambda xs: [np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32) for _ in xs]
+    ef_cls = lambda xs: [np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32) for _ in xs]
+
+    db_path = tmp_path / "index.db"
+    db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec_mean, embed_fn=ef_mean, verbose=False)
+
+    conn = db.open_db(db_path)
+    try:
+        # Schema check rejects mean -> cls change
+        with pytest.raises(db.IndexSchemaError, match="pooling"):
+            db.require_current_schema(conn, spec=spec_cls, check_model=True)
+
+        # Query cache isolates mean vs cls vectors
+        v_m1, hit_m1 = db.get_cached_query_embedding(conn, "pooling query", spec=spec_mean, embed_fn=ef_mean)
+        assert not hit_m1
+        v_m2, hit_m2 = db.get_cached_query_embedding(conn, "pooling query", spec=spec_mean, embed_fn=ef_mean)
+        assert hit_m2 and np.allclose(v_m1, v_m2)
+
+        v_c1, hit_c1 = db.get_cached_query_embedding(conn, "pooling query", spec=spec_cls, embed_fn=ef_cls)
+        assert not hit_c1 and not np.allclose(v_c1, v_m1)
+    finally:
+        conn.close()
+
+    # Incremental rebuild on pooling change rebuilds index and drops old mean cache (keeps only matching cls cache)
+    db_path2 = tmp_path / "index2.db"
+    db.index_files(full=True, db_path=db_path2, files=[f1], root=root, spec=spec_mean, embed_fn=ef_mean, verbose=False)
+    conn2 = db.open_db(db_path2)
+    db.get_cached_query_embedding(conn2, "q1", spec=spec_mean, embed_fn=ef_mean)
+    conn2.close()
+
+    db.index_files(full=False, db_path=db_path2, files=[f1], root=root, spec=spec_cls, embed_fn=ef_cls, verbose=False)
+    st_cls = db.inspect_index_status(db_path=db_path2, files=[f1], root=root, spec=spec_cls, check_fts=True)
+    assert st_cls["pooling"] == "cls" and st_cls["embed_cache"] == 0 and st_cls["fts_ok"] is True
+
+    # Reverse switch (cls -> mean) also fails schema check
+    conn2 = db.open_db(db_path2)
+    try:
+        with pytest.raises(db.IndexSchemaError, match="pooling"):
+            db.require_current_schema(conn2, spec=spec_mean, check_model=True)
+        v_cls_after, hit_cls_after = db.get_cached_query_embedding(conn2, "q1", spec=spec_cls, embed_fn=ef_cls)
+        assert not hit_cls_after and np.allclose(v_cls_after, [0.0, 1.0, 0.0, 0.0])
+    finally:
+        conn2.close()
+
+    # Legacy v2 cache entries are treated as mean-pooled: copied for mean, NOT copied for cls
+    def _make_v2_with_cache(path):
+        c = sqlite3.connect(path)
+        c.executescript(
+            "CREATE TABLE index_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            "CREATE TABLE files(path TEXT PRIMARY KEY, mtime REAL, size INTEGER);"
+            "CREATE TABLE chunks(id INTEGER PRIMARY KEY, path TEXT NOT NULL, heading TEXT NOT NULL,"
+            " heading_path TEXT NOT NULL DEFAULT '', doc_date TEXT NOT NULL DEFAULT '', start_line INTEGER NOT NULL,"
+            " meta TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, embedding BLOB NOT NULL);"
+            "CREATE VIRTUAL TABLE chunks_fts USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='trigram');"
+            "CREATE TABLE embed_cache(model TEXT NOT NULL, text_hash TEXT NOT NULL, embedding BLOB NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (model, text_hash));"
+            "INSERT INTO index_meta VALUES ('schema_version', '2'), ('model_name', 'example/same'), ('dim', '4');"
+        )
+        legacy_key = db._legacy_cache_model_key(spec_mean)
+        qh = hashlib.sha256("v2 cached".encode("utf-8")).hexdigest()
+        c.execute("INSERT INTO embed_cache VALUES (?,?,?,?)", (legacy_key, qh, np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32).tobytes(), "2026-12-01"))
+        c.commit()
+        c.close()
+
+    v2_mean_db = tmp_path / "v2_mean.db"
+    _make_v2_with_cache(v2_mean_db)
+    db.index_files(full=False, db_path=v2_mean_db, files=[f1], root=root, spec=spec_mean, embed_fn=ef_mean, verbose=False)
+    cm = db.open_db(v2_mean_db)
+    try:
+        vm, hit_vm = db.get_cached_query_embedding(cm, "v2 cached", spec=spec_mean, embed_fn=ef_cls)
+        assert hit_vm and np.allclose(vm, [1.0, 0.0, 0.0, 0.0])
+    finally:
+        cm.close()
+
+    v2_cls_db = tmp_path / "v2_cls.db"
+    _make_v2_with_cache(v2_cls_db)
+    db.index_files(full=False, db_path=v2_cls_db, files=[f1], root=root, spec=spec_cls, embed_fn=ef_cls, verbose=False)
+    cc = db.open_db(v2_cls_db)
+    try:
+        vc, hit_vc = db.get_cached_query_embedding(cc, "v2 cached", spec=spec_cls, embed_fn=ef_cls)
+        assert not hit_vc and np.allclose(vc, [0.0, 1.0, 0.0, 0.0])
+    finally:
+        cc.close()
 

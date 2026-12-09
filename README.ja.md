@@ -131,7 +131,7 @@ your-workspace/
   - `w_FTS = 0.35 + 1.45 * conf`（`[0.35, 1.80]`、`k = 20`、BM25 相対係数 `0.30`）
   - ベクトル側は `0.75 + 0.25 * (cos / max_cos)`（`HYBRID_REL_VEC_MIX = 0.25`）で重み付け
   - 正確なキーワード一致を上位に保ちつつ、弱い偶発的語彙一致が言い換えベクトル一致を押し出す現象を防ぎます。
-- **スコア内訳表示（`--explain`）**: `mboost search "..." --explain`（または `--explain --json`）で、各結果の `rrf`・`fts`・`vec`・`fts_weight`・`fts_bm25`・`fts_rank`・`vec_sim`・`vec_rank` を確認できます。
+- **スコア内訳表示（`--explain`）**: `mboost search "..." --explain`（または `--explain --json`）で、各結果の `rrf`・`fts`・`vec`・`fts_weight`・`fts_bm25`・`fts_short_idf`・`fts_rank`・`vec_sim`・`vec_rank` を確認できます。
 - **単一接続高速パス（`--no-stale-check`）**: `mboost search` は `index.db` を 1 回だけ開き、`COUNT(*)` なしの軽量鮮度チェックを行います。エージェントの連続検索では `--no-stale-check` を指定してファイル `stat()` 走査自体を省略できます。
 - **メタデータ前置・事前フィルタ・クエリキャッシュ**: `[相対パス | H1 > H2 | YYYY-MM-DD]` を FTS の `meta` 列と埋め込み入力へ付与しつつ `chunks.text` は生本文のまま保持します。`--since` / `--path` は FTS5 および事前確保 NumPy 行列内積の前に適用され、計算済みクエリベクトルは `embed_cache` に保存されます（同一モデルでの `index --full` 再構築時も引き継ぎ）。
 

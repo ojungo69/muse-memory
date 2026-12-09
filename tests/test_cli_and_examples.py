@@ -145,9 +145,14 @@ def test_examples_corpus_cli_end_to_end(tmp_path, monkeypatch, capsys):
     mixed_hits = json.loads(capsys.readouterr().out)
     assert mixed_hits and mixed_hits[0]["path"] == "memory/2026-11-25.md"
 
-    cli.main(["search", "税", "--fts-only", "--root", str(corpus), "--json"])
+    cli.main(["search", "税", "--fts-only", "--explain", "--root", str(corpus)])
+    tax_txt = capsys.readouterr().out
+    assert "bm25=0.00, idf=" in tax_txt
+
+    cli.main(["search", "税", "--fts-only", "--explain", "--root", str(corpus), "--json"])
     tax_hits = json.loads(capsys.readouterr().out)
     assert tax_hits and tax_hits[0]["path"] == "memory/2026-11-25.md"
+    assert tax_hits[0]["explain"]["fts_bm25"] == 0.0 and tax_hits[0]["explain"]["fts_short_idf"] > 0.0
 
     cli.main(["search", "Go CI", "--fts-only", "--root", str(corpus), "--json"])
     en_hits = json.loads(capsys.readouterr().out)
@@ -173,7 +178,7 @@ def test_examples_corpus_cli_end_to_end(tmp_path, monkeypatch, capsys):
     assert "read-only memory file" in capsys.readouterr().err
 
     safe_out = corpus / ".mboost" / "lint.json"
-    cli.main(["lint", "--json", "--out", str(safe_out), "--root", str(corpus)])
+    cli.main(["lint", "--today", "2026-12-09", "--json", "--out", str(safe_out), "--root", str(corpus)])
     capsys.readouterr()
     lint_data = json.loads(safe_out.read_text(encoding="utf-8"))
     assert lint_data["mode"] == "conventions"
@@ -182,7 +187,7 @@ def test_examples_corpus_cli_end_to_end(tmp_path, monkeypatch, capsys):
     assert lint_data["summary"]["upcoming_open_count"] >= 2
 
     # --heuristics picks up historical pending & stale lines
-    cli.main(["lint", "--heuristics", "--json", "--root", str(corpus)])
+    cli.main(["lint", "--today", "2026-12-09", "--heuristics", "--json", "--root", str(corpus)])
     heur_data = json.loads(capsys.readouterr().out)
     assert heur_data["mode"] == "heuristics"
     assert heur_data["summary"]["stale_count"] >= 2
@@ -195,7 +200,7 @@ def test_examples_corpus_cli_end_to_end(tmp_path, monkeypatch, capsys):
 
     cli.main(["lint-ack", "add", "memory/2026-11-25.md:5", "-r", "Handled offline", "--root", str(corpus)])
     capsys.readouterr()
-    cli.main(["lint", "--json", "--root", str(corpus)])
+    cli.main(["lint", "--today", "2026-12-09", "--json", "--root", str(corpus)])
     assert json.loads(capsys.readouterr().out)["summary"]["acked_count"] == 1
 
     cli.main(["lint-ack", "list", "--json", "--root", str(corpus)])
@@ -411,7 +416,12 @@ def test_cli_models_explain_no_stale_check_and_lint_today(tmp_path, monkeypatch,
     l_over = json.loads(capsys.readouterr().out)
     assert l_over["items"][0]["kind"] == "open_overdue"
 
-    for bad_today in ("not-a-date", "2026-02-30", ""):
+    cli.main(["lint", "--today", "0001-01-01", "--json", "--root", str(corpus)])
+    l_min = json.loads(capsys.readouterr().out)
+    assert l_min["today"] == "0001-01-01"
+    assert l_min["summary"]["upcoming_open_count"] == 1
+
+    for bad_today in ("not-a-date", "2026-02-30", "", "20261209", "2026-W50-3"):
         with pytest.raises(SystemExit) as exc:
             cli.main(["lint", "--today", bad_today, "--root", str(corpus)])
         assert exc.value.code == 2
@@ -456,7 +466,7 @@ def test_cli_models_explain_no_stale_check_and_lint_today(tmp_path, monkeypatch,
     assert cap_ns.err == ""
     hits_exp = json.loads(cap_ns.out)
     assert hits_exp and "explain" in hits_exp[0]
-    assert {"fts", "vec", "rrf", "fts_weight"} <= set(hits_exp[0]["explain"])
+    assert {"fts", "vec", "rrf", "fts_weight", "fts_bm25", "fts_short_idf"} <= set(hits_exp[0]["explain"])
 
 
 def test_cli_models_active_flag_and_fts_only_model_mismatch(tmp_path, monkeypatch, capsys):

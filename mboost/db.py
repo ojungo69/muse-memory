@@ -25,6 +25,14 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _cache_model_key(spec: config.ModelSpec) -> str:
+    return f"{spec.name}|{spec.dim}d|{spec.pooling}|{spec.query_prefix}"
+
+
+def _legacy_cache_model_key(spec: config.ModelSpec) -> str:
+    return f"{spec.name}|{spec.dim}d|{spec.query_prefix}"
+
+
 def _is_fs_db(db_path: Path | str) -> bool:
     raw = str(db_path)
     return bool(raw) and raw != ":memory:" and not raw.startswith("file:")
@@ -77,10 +85,11 @@ def require_current_schema(
         raise IndexSchemaError("Unsupported or legacy index schema detected. Run `mboost index --full` to rebuild.")
     if check_model:
         sp = config.active_model_spec() if spec is None else spec
-        if meta.get("model_name") != sp.name or meta.get("dim") != str(sp.dim):
+        stored_pooling = meta.get("pooling", "mean")
+        if meta.get("model_name") != sp.name or meta.get("dim") != str(sp.dim) or stored_pooling != sp.pooling:
             raise IndexSchemaError(
-                f"Index model/dim ({meta.get('model_name', '?')}, {meta.get('dim', '?')}d) does not match "
-                f"current config ({sp.name}, {sp.dim}d). Run `mboost index --full` to rebuild."
+                f"Index model/dim/pooling ({meta.get('model_name', '?')}, {meta.get('dim', '?')}d, {stored_pooling}) does not match "
+                f"current config ({sp.name}, {sp.dim}d, {sp.pooling}). Run `mboost index --full` to rebuild."
             )
     return meta
 
@@ -108,7 +117,12 @@ def init_db(conn: sqlite3.Connection, spec: config.ModelSpec, *, full: bool = Fa
     )
     conn.executemany(
         "INSERT OR REPLACE INTO index_meta(key, value) VALUES (?,?)",
-        [("schema_version", str(config.SCHEMA_VERSION)), ("model_name", spec.name), ("dim", str(spec.dim))],
+        [
+            ("schema_version", str(config.SCHEMA_VERSION)),
+            ("model_name", spec.name),
+            ("dim", str(spec.dim)),
+            ("pooling", spec.pooling),
+        ],
     )
     conn.commit()
 
@@ -126,7 +140,7 @@ def get_cached_query_embedding(
     from . import embeddings
 
     sp = spec if spec is not None else (cfg.model_spec if cfg is not None else config.active_model_spec())
-    mkey, qhash, exp = f"{sp.name}|{sp.dim}d|{sp.query_prefix}", _sha256(query), sp.dim * 4
+    mkey, qhash, exp = _cache_model_key(sp), _sha256(query), sp.dim * 4
     has_cache = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='embed_cache'").fetchone())
     if has_cache:
         row = conn.execute("SELECT embedding FROM embed_cache WHERE model=? AND text_hash=?", (mkey, qhash)).fetchone()
@@ -202,7 +216,7 @@ def index_files(
                 probe.close()
 
         stage_path = target_path = None
-        published, conn = False, None
+        stage_moved, conn = False, None
         if full and _is_fs_db(target_db):
             target_path = Path(target_db).resolve()
             target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -318,17 +332,29 @@ def index_files(
 
             total = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
             if stage_path is not None and target_path is not None:
-                if target_path.exists():
-                    mkey, exp = f"{sp.name}|{sp.dim}d|{sp.query_prefix}", sp.dim * 4
+                target_exists = target_path.exists()
+                if target_exists:
+                    mkey, legacy_mkey, exp = _cache_model_key(sp), _legacy_cache_model_key(sp), sp.dim * 4
                     with contextlib.suppress(sqlite3.Error):
                         old = open_db(target_path)
                         try:
-                            if old.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='embed_cache'").fetchone():
+                            old_tables = {r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                            old_schema = None
+                            if "index_meta" in old_tables:
+                                old_meta = {str(k): str(v) for k, v in old.execute("SELECT key, value FROM index_meta")}
+                                old_schema = old_meta.get("schema_version")
+                            if "embed_cache" in old_tables:
                                 rows = [
-                                    r
+                                    (mkey, r[1], r[2], r[3])
                                     for r in old.execute("SELECT model, text_hash, embedding, updated_at FROM embed_cache WHERE model=?", (mkey,))
                                     if isinstance(r[2], (bytes, bytearray, memoryview)) and len(r[2]) == exp
                                 ]
+                                if sp.pooling == "mean" and old_schema == "2":
+                                    rows.extend(
+                                        (mkey, r[1], r[2], r[3])
+                                        for r in old.execute("SELECT model, text_hash, embedding, updated_at FROM embed_cache WHERE model=?", (legacy_mkey,))
+                                        if isinstance(r[2], (bytes, bytearray, memoryview)) and len(r[2]) == exp
+                                    )
                                 if rows:
                                     conn.executemany(
                                         "INSERT OR IGNORE INTO embed_cache(model, text_hash, embedding, updated_at) VALUES (?,?,?,?)", rows
@@ -336,20 +362,30 @@ def index_files(
                         finally:
                             old.close()
                 conn.commit()
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                conn.execute("PRAGMA journal_mode=DELETE")
-            conn.close()
-            conn = None
-            if stage_path is not None and target_path is not None:
-                config.align_permissions(stage_path, target_path)
-                os.replace(stage_path, target_path)
-                published = True
-                _unlink_sqlite(target_path, include_main=False)
+                if target_exists:
+                    dst = open_db(target_path, write=True)
+                    try:
+                        conn.backup(dst)
+                        dst.commit()
+                    finally:
+                        dst.close()
+                    conn.close()
+                    conn = None
+                else:
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    conn.close()
+                    conn = None
+                    config.align_permissions(stage_path, target_path)
+                    os.replace(stage_path, target_path)
+                    stage_moved = True
+            else:
+                conn.close()
+                conn = None
         finally:
             if conn is not None:
                 conn.close()
             if stage_path is not None:
-                _unlink_sqlite(stage_path, include_main=not published)
+                _unlink_sqlite(stage_path, include_main=not stage_moved)
 
     if verbose:
         if not todo and not gone_paths:
@@ -458,6 +494,7 @@ def inspect_index_status(
         "schema_version": int(meta.get("schema_version", "0")),
         "model_name": meta.get("model_name", ""),
         "dim": int(meta.get("dim", "0")),
+        "pooling": meta.get("pooling", "mean"),
         "indexed_files": staleness["indexed_files"],
         "chunks": n_chunks,
         "embed_cache": n_cache,
