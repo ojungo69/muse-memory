@@ -421,7 +421,7 @@ def test_cli_models_explain_no_stale_check_and_lint_today(tmp_path, monkeypatch,
     assert l_min["today"] == "0001-01-01"
     assert l_min["summary"]["upcoming_open_count"] == 1
 
-    for bad_today in ("not-a-date", "2026-02-30", "", "20261209", "2026-W50-3"):
+    for bad_today in ("not-a-date", "2026-02-30", "", "20261209", "2026-W50-3", " 2026-12-09 ", " 2026-12-09", "2026-12-09 "):
         with pytest.raises(SystemExit) as exc:
             cli.main(["lint", "--today", bad_today, "--root", str(corpus)])
         assert exc.value.code == 2

@@ -295,11 +295,15 @@ def test_latin_non_shattering_identifier_diacritics_hangul_and_punctuation(tmp_p
         r_ko = search.hybrid_search(conn, "AI회의", fts_only=True, spec=spec)
         assert [r["path"] for r in r_ko] == ["memory/2026-12-05.md"]
 
-        # Surrounding punctuation trimmed while inner/trailing punctuation (v2.0, utf-8, c++, c#) preserved
+        # Surrounding ASCII & fullwidth punctuation trimmed while inner/trailing identifier punctuation preserved
         assert search.hybrid_search(conn, "API?", fts_only=True, spec=spec)[0]["path"] == "memory/2026-12-02.md"
+        assert search.hybrid_search(conn, "API，", fts_only=True, spec=spec)[0]["path"] == "memory/2026-12-02.md"
+        assert search.hybrid_search(conn, "API？", fts_only=True, spec=spec)[0]["path"] == "memory/2026-12-02.md"
         assert search.hybrid_search(conn, "Go,", fts_only=True, spec=spec)[0]["path"] == "memory/2026-12-02.md"
-        assert search.hybrid_search(conn, "v2.0", fts_only=True, spec=spec)[0]["path"] == "memory/2026-12-01.md"
-        assert search.hybrid_search(conn, "utf-8", fts_only=True, spec=spec)[0]["path"] == "memory/2026-12-01.md"
+        assert search.hybrid_search(conn, "（Go）", fts_only=True, spec=spec)[0]["path"] == "memory/2026-12-02.md"
+        assert [r["path"] for r in search.hybrid_search(conn, "v2.0", fts_only=True, spec=spec)] == ["memory/2026-12-01.md"]
+        assert [r["path"] for r in search.hybrid_search(conn, "utf-8", fts_only=True, spec=spec)] == ["memory/2026-12-01.md"]
+        assert [r["path"] for r in search.hybrid_search(conn, "oauth_token", fts_only=True, spec=spec)] == ["memory/2026-12-01.md"]
         r_cpp = search.hybrid_search(conn, "C++", fts_only=True, spec=spec)
         assert [r["path"] for r in r_cpp] == ["memory/2026-12-01.md"]
         r_cs = search.hybrid_search(conn, "C#", fts_only=True, spec=spec)
@@ -311,7 +315,8 @@ def test_latin_non_shattering_identifier_diacritics_hangul_and_punctuation(tmp_p
 def test_nfkc_fallback_guard_avoids_full_scan_on_ascii_and_accented_corpora(tmp_path, monkeypatch):
     docs = {
         **{f"memory/2026-11-{i:02d}.md": f"# ASCII {i}\nPure ASCII technical log entry number {i}.\n" for i in range(1, 15)},
-        **{f"memory/2026-12-{i:02d}.md": f"# Café {i}\nMet at the café in München number {i}.\n" for i in range(1, 25)},
+        **{f"memory/2026-12-{i:02d}.md": f"# Café {i}\nMet at the café in München number {i}.\n" for i in range(1, 24)},
+        "memory/2026-12-24.md": "# Café CJK\nMet at the café in München and visited 京都.\n",
         "memory/2026-12-28.md": "# Special\nStraße und ＡＩ note.\n",
     }
     db_path, spec, _ = _setup_corpus(tmp_path, docs)
@@ -330,11 +335,17 @@ def test_nfkc_fallback_guard_avoids_full_scan_on_ascii_and_accented_corpora(tmp_
         assert search.hybrid_search(conn, "appendix", fts_only=True, spec=spec) == []
         assert not any(t and ("technical log entry" in t or "Met at the café" in t) for t in folded_inputs)
 
-        # Word-index hit + absent CJK short term skips second-pass scan and folds zero café bodies
+        # Word-index hit + absent CJK short term skips second-pass fallback SQL completely
         folded_inputs.clear()
-        hits_cafe = search.hybrid_search(conn, "café 会議", fts_only=True, spec=spec)
+        traced_sql: list[str] = []
+        conn.set_trace_callback(traced_sql.append)
+        try:
+            hits_cafe = search.hybrid_search(conn, "café 会議", fts_only=True, spec=spec)
+        finally:
+            conn.set_trace_callback(None)
         assert hits_cafe
         assert not any(t and "Met at the café" in t for t in folded_inputs)
+        assert not any("FROM chunks_nfkc" in sql or "GLOB" in sql for sql in traced_sql)
 
         # Indexed normalized candidate lookup finds Straße/ＡＩ without folding any café decoy bodies
         folded_inputs.clear()
@@ -527,11 +538,12 @@ def test_explain_separates_fts_bm25_and_short_term_idf(tmp_path):
     db_path, spec, _ = _setup_corpus(tmp_path, docs)
     conn = db.open_db(db_path)
     try:
-        # 1-char CJK matches via short-term IDF only -> fts_bm25 must be 0.0
+        # 1-char CJK matches via short-term IDF only -> fts_bm25 must be 0.0 and fts_weight uses combined lex score
         r_tax = search.hybrid_search(conn, "税", fts_only=True, spec=spec, explain=True)
         assert r_tax and r_tax[0]["path"] == "memory/2026-12-01.md"
         assert r_tax[0]["explain"]["fts_bm25"] == 0.0
         assert r_tax[0]["explain"]["fts_short_idf"] > 0.0
+        assert r_tax[0]["explain"]["fts_weight"] > search.HYBRID_FTS_BASE
 
         # Mixed-script matches both FTS5 BM25 and short-term IDF
         r_mix = search.hybrid_search(conn, "AI会議", fts_only=True, spec=spec, explain=True)
@@ -544,6 +556,128 @@ def test_explain_separates_fts_bm25_and_short_term_idf(tmp_path):
         assert r_word and r_word[0]["path"] == "memory/2026-12-03.md"
         assert r_word[0]["explain"]["fts_bm25"] > 0.0
         assert r_word[0]["explain"]["fts_short_idf"] == 0.0
+    finally:
+        conn.close()
+
+
+def test_inflight_search_snapshot_isolation_and_post_snapshot_cache_persist(tmp_path, monkeypatch):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-09.md"
+    f1.write_text("# Zebra\nZebra stripes field note.\n", encoding="utf-8")
+    db_path = tmp_path / "index.db"
+    spec = _spec(4)
+    embed_calls: list[list[str]] = []
+
+    def embed_fn(texts):
+        embed_calls.append(list(texts))
+        return [np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32) for _ in texts]
+
+    db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    # Put DB into WAL mode so concurrent backup publishes a new generation while reader holds snapshot
+    cw = db.open_db(db_path, write=True)
+    cw.close()
+
+    conn = db.open_db(db_path)
+    real_lex = search._lexical_search
+    published = False
+
+    def interleaved_lex(*args, **kwargs):
+        nonlocal published
+        res = real_lex(*args, **kwargs)
+        if not published:
+            published = True
+            f1.write_text("# Rhinoceros\nRhinoceros horn field note.\n", encoding="utf-8")
+            db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+        return res
+
+    monkeypatch.setattr(search, "_lexical_search", interleaved_lex)
+    try:
+        calls_before = len(embed_calls)
+        hits = search.hybrid_search(conn, "zebra", spec=spec, embed_fn=embed_fn)
+        assert published
+        assert hits and hits[0]["heading"] == "Zebra"
+        assert not conn.in_transaction
+        assert len(embed_calls) == calls_before + 2  # 1 query miss + 1 rebuild chunk
+
+        # Query embedding miss was persisted AFTER snapshot ended -> repeated query hits cache
+        calls_after = len(embed_calls)
+        v_cached, is_hit = db.get_cached_query_embedding(conn, "zebra", spec=spec, embed_fn=embed_fn)
+        assert is_hit and v_cached.shape == (4,) and len(embed_calls) == calls_after
+
+        # Subsequent search sees the newly published Rhinoceros generation
+        hits2 = search.hybrid_search(conn, "rhinoceros", fts_only=True, spec=spec)
+        assert hits2 and hits2[0]["heading"] == "Rhinoceros"
+    finally:
+        conn.close()
+
+
+def test_nfkc_indexed_fallback_mixed_width_superscript_and_short_punctuated(tmp_path):
+    docs = {
+        "memory/2026-12-01.md": "# MixedWidth\nAＩ notes and x² formula and Ｃ＃ guide.\n",
+        "memory/2026-12-02.md": "# CjkAdjacent\n（AＩ）とx²。そしてＣ＃、のメモ。\n",
+        "memory/2026-12-03.md": "# Decoys\nwAＩting ax² x²0 abc＃ c＃2.\n",
+    }
+    db_path, spec, _ = _setup_corpus(tmp_path, docs)
+    conn = db.open_db(db_path)
+    try:
+        for q in ("AI", "x2", "C#"):
+            hits = search.hybrid_search(conn, q, fts_only=True, spec=spec)
+            assert {h["path"] for h in hits} == {"memory/2026-12-01.md", "memory/2026-12-02.md"}, (q, hits)
+    finally:
+        conn.close()
+
+
+def test_script_boundary_punctuation_compound_and_mixed_segments(tmp_path):
+    docs = {
+        "memory/2026-12-01.md": "# Compound\n서울-부산 KTX 노선 안내.\n",
+        "memory/2026-12-02.md": "# SeoulOnly\n서울 본사 주간 보고.\n",
+        "memory/2026-12-03.md": "# BusanOnly\n부산 지사 출장 일정.\n",
+        "memory/2026-12-04.md": "# French\nUn élève étudie le soir.\n",
+        "memory/2026-12-05.md": "# Elevator\nElevator maintenance log.\n",
+        "memory/2026-12-06.md": "# CPP\nC++ compiler migration note.\n",
+        "memory/2026-12-07.md": "# CSharp\nC# service guide.\n",
+        "memory/2026-12-08.md": "# PlainC\nC note.\n",
+    }
+    db_path, spec, _ = _setup_corpus(tmp_path, docs)
+    conn = db.open_db(db_path)
+    try:
+        # Hyphen between Hangul runs stays a compound query (no separate Seoul/Busan hits)
+        r_ko = search.hybrid_search(conn, "서울-부산", fts_only=True, spec=spec)
+        assert [r["path"] for r in r_ko] == ["memory/2026-12-01.md"]
+
+        # Script-boundary separator trimmed from Latin word segment while rejecting substring decoy
+        r_fr = search.hybrid_search(conn, "eleve-会議", fts_only=True, spec=spec)
+        assert [r["path"] for r in r_fr] == ["memory/2026-12-04.md"]
+
+        # Identifier punctuation preserved when script-boundary separator is trimmed
+        r_cpp = search.hybrid_search(conn, "C++-会議", fts_only=True, spec=spec)
+        assert [r["path"] for r in r_cpp] == ["memory/2026-12-06.md"]
+
+        r_cs = search.hybrid_search(conn, "C#-会議", fts_only=True, spec=spec)
+        assert [r["path"] for r in r_cs] == ["memory/2026-12-07.md"]
+    finally:
+        conn.close()
+
+
+def test_literal_punctuation_identifiers_beat_word_only_decoys(tmp_path):
+    docs = {
+        "memory/2026-12-01.md": (
+            "# LongSpec\n"
+            + ("Extended engineering migration log with detailed release verification steps. " * 6)
+            + "Covers v2.0, utf-8, and oauth_token handling.\n"
+        ),
+        "memory/2026-12-02.md": "# ShortV2\nv2 0 release.\n",
+        "memory/2026-12-03.md": "# ShortUTF\nutf 8 note.\n",
+        "memory/2026-12-04.md": "# ShortOAuth\noauth token.\n",
+    }
+    db_path, spec, _ = _setup_corpus(tmp_path, docs)
+    conn = db.open_db(db_path)
+    try:
+        for q in ("v2.0", "utf-8", "oauth_token"):
+            hits = search.hybrid_search(conn, q, fts_only=True, spec=spec)
+            assert [h["path"] for h in hits] == ["memory/2026-12-01.md"], (q, hits)
     finally:
         conn.close()
 

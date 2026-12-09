@@ -5,16 +5,23 @@ import contextlib
 import datetime
 import hashlib
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
+import time
+import unicodedata
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Sequence
+from typing import TYPE_CHECKING, Callable, Iterator, Sequence
 
 from . import chunking, config
 
 if TYPE_CHECKING:  # pragma: no cover
     import numpy as np
+
+
+BUSY_TIMEOUT_MS = 10000
+_ASCII_LOWER_TRANS = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
 class IndexSchemaError(ValueError):
@@ -25,12 +32,49 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def nfkc_diff_text(text: str | None) -> str:
+    """Return space-joined NFKC+casefolded tokens that differ from ASCII-lowercased raw text."""
+    if not text or text.isascii():
+        return ""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    if folded == text.translate(_ASCII_LOWER_TRANS):
+        return ""
+    parts: list[str] = []
+    for tok in text.split():
+        if tok.isascii():
+            continue
+        ft = unicodedata.normalize("NFKC", tok).casefold()
+        if ft != tok.translate(_ASCII_LOWER_TRANS):
+            parts.append(ft)
+    return " ".join(parts)
+
+
 def _cache_model_key(spec: config.ModelSpec) -> str:
     return f"{spec.name}|{spec.dim}d|{spec.pooling}|{spec.query_prefix}"
 
 
 def _legacy_cache_model_key(spec: config.ModelSpec) -> str:
     return f"{spec.name}|{spec.dim}d|{spec.query_prefix}"
+
+
+def _can_migrate_legacy_cache(old_schema: str | None, old_meta: dict[str, str], sp: config.ModelSpec) -> bool:
+    if old_schema == "2":
+        return sp.pooling == "mean"
+    if old_schema != "3":
+        return False
+    old_pooling = old_meta.get("pooling")
+    if old_pooling is not None:
+        return old_pooling == sp.pooling
+    # Unmarked v3 (released v0.2.0): only shipped mean-pooled presets have an established
+    # original pooling; custom unmarked v3 indexes are ambiguous and their caches are invalidated.
+    if sp.pooling != "mean":
+        return False
+    if old_meta.get("model_name") != sp.name or old_meta.get("dim") != str(sp.dim):
+        return False
+    return any(
+        p.name == sp.name and p.dim == sp.dim and p.query_prefix == sp.query_prefix and p.pooling == "mean"
+        for p in config.get_model_specs().values()
+    )
 
 
 def _is_fs_db(db_path: Path | str) -> bool:
@@ -49,13 +93,39 @@ def _is_write_contention(exc: sqlite3.OperationalError) -> bool:
     return any(w in str(exc).lower() for w in ("locked", "busy", "readonly"))
 
 
+def _is_corrupt_db_error(exc: sqlite3.Error) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int) and (code & 0xFF) in (
+        getattr(sqlite3, "SQLITE_CORRUPT", 11),
+        getattr(sqlite3, "SQLITE_NOTADB", 26),
+    ):
+        return True
+    msg = str(exc).lower()
+    return "not a database" in msg or "malformed" in msg or "corrupt" in msg
+
+
 def open_db(db_path: Path | str, *, write: bool = False) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
-    conn.execute("PRAGMA busy_timeout=10000")
+    conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
     if write:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
     return conn
+
+
+@contextlib.contextmanager
+def read_snapshot(conn: sqlite3.Connection) -> Iterator[bool]:
+    """Pin one SQLite read transaction unless the caller already holds a transaction."""
+    if conn.in_transaction:
+        yield False
+        return
+    conn.execute("BEGIN DEFERRED")
+    try:
+        yield True
+    finally:
+        if conn.in_transaction:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
 
 
 def require_current_schema(
@@ -81,14 +151,19 @@ def require_current_schema(
         )
     fcols = {r[1] for r in conn.execute("PRAGMA table_info(chunks_fts)")} if "chunks_fts" in tables else set()
     wcols = {r[1] for r in conn.execute("PRAGMA table_info(chunks_fts_words)")} if "chunks_fts_words" in tables else set()
-    if not {"meta", "text"}.issubset(fcols) or not {"meta", "text"}.issubset(wcols):
+    ncols = {r[1] for r in conn.execute("PRAGMA table_info(chunks_nfkc)")} if "chunks_nfkc" in tables else set()
+    if (
+        not {"meta", "text"}.issubset(fcols)
+        or not {"meta", "text"}.issubset(wcols)
+        or not {"chunk_id", "meta_fold", "text_fold"}.issubset(ncols)
+    ):
         raise IndexSchemaError("Unsupported or legacy index schema detected. Run `mboost index --full` to rebuild.")
     if check_model:
         sp = config.active_model_spec() if spec is None else spec
-        stored_pooling = meta.get("pooling", "mean")
+        stored_pooling = meta.get("pooling")
         if meta.get("model_name") != sp.name or meta.get("dim") != str(sp.dim) or stored_pooling != sp.pooling:
             raise IndexSchemaError(
-                f"Index model/dim/pooling ({meta.get('model_name', '?')}, {meta.get('dim', '?')}d, {stored_pooling}) does not match "
+                f"Index model/dim/pooling ({meta.get('model_name', '?')}, {meta.get('dim', '?')}d, {stored_pooling or 'missing'}) does not match "
                 f"current config ({sp.name}, {sp.dim}d, {sp.pooling}). Run `mboost index --full` to rebuild."
             )
     return meta
@@ -101,7 +176,8 @@ def init_db(conn: sqlite3.Connection, spec: config.ModelSpec, *, full: bool = Fa
     if full:
         conn.executescript(
             "DROP TABLE IF EXISTS chunks; DROP TABLE IF EXISTS chunks_fts; "
-            "DROP TABLE IF EXISTS chunks_fts_words; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS index_meta;"
+            "DROP TABLE IF EXISTS chunks_fts_words; DROP TABLE IF EXISTS chunks_nfkc; "
+            "DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS index_meta;"
         )
     conn.executescript(
         "CREATE TABLE IF NOT EXISTS index_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
@@ -113,6 +189,7 @@ def init_db(conn: sqlite3.Connection, spec: config.ModelSpec, *, full: bool = Fa
         "CREATE INDEX IF NOT EXISTS idx_chunks_doc_date ON chunks(doc_date);"
         "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='trigram');"
         "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts_words USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2');"
+        "CREATE TABLE IF NOT EXISTS chunks_nfkc(chunk_id INTEGER PRIMARY KEY, meta_fold TEXT NOT NULL, text_fold TEXT NOT NULL);"
         "CREATE TABLE IF NOT EXISTS embed_cache(model TEXT NOT NULL, text_hash TEXT NOT NULL, embedding BLOB NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (model, text_hash));"
     )
     conn.executemany(
@@ -127,6 +204,41 @@ def init_db(conn: sqlite3.Connection, spec: config.ModelSpec, *, full: bool = Fa
     conn.commit()
 
 
+def store_cached_query_embedding(
+    conn: sqlite3.Connection,
+    query: str,
+    normed: "np.ndarray",
+    *,
+    spec: config.ModelSpec | None = None,
+    cfg: config.AppConfig | None = None,
+) -> bool:
+    import numpy as np
+
+    if conn.in_transaction:
+        return False
+    sp = spec if spec is not None else (cfg.model_spec if cfg is not None else config.active_model_spec())
+    valid = normed.ndim == 1 and normed.shape[0] == sp.dim and bool(np.isfinite(normed).all()) and float(np.linalg.norm(normed)) > 0.0
+    if not valid:
+        return False
+    try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='embed_cache'").fetchone():
+            return False
+        mkey, qhash = _cache_model_key(sp), _sha256(query)
+        conn.execute(
+            "INSERT OR REPLACE INTO embed_cache(model, text_hash, embedding, updated_at) VALUES (?,?,?,?)",
+            (mkey, qhash, bytes(normed.astype(np.float32).tobytes()), datetime.date.today().isoformat()),
+        )
+        conn.commit()
+        return True
+    except sqlite3.OperationalError as exc:
+        if not _is_write_contention(exc):
+            raise
+        with contextlib.suppress(sqlite3.Error):
+            if conn.in_transaction:
+                conn.rollback()
+        return False
+
+
 def get_cached_query_embedding(
     conn: sqlite3.Connection,
     query: str,
@@ -135,6 +247,7 @@ def get_cached_query_embedding(
     cfg: config.AppConfig | None = None,
     cache_dir: Path | None = None,
     embed_fn: Callable[[Sequence[str]], list["np.ndarray"]] | None = None,
+    persist: bool = True,
 ) -> tuple["np.ndarray", bool]:
     import numpy as np
     from . import embeddings
@@ -157,22 +270,8 @@ def get_cached_query_embedding(
     if len(vecs) != 1:
         raise ValueError(f"embed_fn returned {len(vecs)} vectors for 1 query")
     normed = embeddings.normalize_vector(vecs[0])
-    valid = normed.ndim == 1 and normed.shape[0] == sp.dim and bool(np.isfinite(normed).all()) and float(np.linalg.norm(normed)) > 0.0
-    if has_cache and valid and not conn.in_transaction:
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
-            conn.execute(
-                "INSERT OR REPLACE INTO embed_cache(model, text_hash, embedding, updated_at) VALUES (?,?,?,?)",
-                (mkey, qhash, bytes(normed.astype(np.float32).tobytes()), datetime.date.today().isoformat()),
-            )
-            conn.commit()
-        except sqlite3.OperationalError as exc:
-            if not _is_write_contention(exc):
-                raise
-            with contextlib.suppress(sqlite3.Error):
-                if conn.in_transaction:
-                    conn.rollback()
+    if persist and has_cache and not conn.in_transaction:
+        store_cached_query_embedding(conn, query, normed, spec=sp)
     return normed, False
 
 
@@ -180,6 +279,45 @@ def _unlink_sqlite(base: Path, *, include_main: bool) -> None:
     for p in ([base] if include_main else []) + [Path(f"{base}{s}") for s in ("-wal", "-shm", "-journal")]:
         with contextlib.suppress(OSError):
             p.unlink()
+
+
+def _backup_with_deadline(src: sqlite3.Connection, dst: sqlite3.Connection) -> None:
+    timeout_ms = int(dst.execute("PRAGMA busy_timeout").fetchone()[0])
+    deadline = time.monotonic() + max(timeout_ms, 0) / 1000.0
+    step_ms = min(timeout_ms, 50) if timeout_ms > 0 else 0
+    sleep_s = min(0.025, max(timeout_ms / 4000.0, 0.005)) if timeout_ms > 0 else 0.0
+    busy_codes = (getattr(sqlite3, "SQLITE_BUSY", 5), getattr(sqlite3, "SQLITE_LOCKED", 6))
+
+    def _progress(status: int, _remaining: int, _total: int) -> None:
+        if status in busy_codes and time.monotonic() >= deadline:
+            raise sqlite3.OperationalError("database is locked (backup deadline exceeded)")
+
+    dst.execute(f"PRAGMA busy_timeout={step_ms}")
+    try:
+        src.backup(dst, pages=-1, progress=_progress, sleep=sleep_s)
+    finally:
+        with contextlib.suppress(sqlite3.Error):
+            dst.execute(f"PRAGMA busy_timeout={timeout_ms}")
+
+
+def _quarantine_and_replace(stage_path: Path, target_path: Path) -> None:
+    config.align_permissions(stage_path, target_path)
+    qdir = Path(tempfile.mkdtemp(dir=str(target_path.parent), prefix=f".{target_path.name}.corrupt-"))
+    moved: list[tuple[Path, Path]] = []
+    try:
+        for src in [target_path] + [Path(f"{target_path}{s}") for s in ("-wal", "-shm", "-journal")]:
+            if src.exists() or src.is_symlink():
+                dst = qdir / src.name
+                os.replace(src, dst)
+                moved.append((src, dst))
+        os.replace(stage_path, target_path)
+    except BaseException:
+        for src, dst in reversed(moved):
+            with contextlib.suppress(OSError):
+                os.replace(dst, src)
+        shutil.rmtree(qdir, ignore_errors=True)
+        raise
+    shutil.rmtree(qdir, ignore_errors=True)
 
 
 def index_files(
@@ -216,10 +354,20 @@ def index_files(
                 probe.close()
 
         stage_path = target_path = None
+        target_page_size: int | None = None
         stage_moved, conn = False, None
         if full and _is_fs_db(target_db):
             target_path = Path(target_db).resolve()
             target_path.parent.mkdir(parents=True, exist_ok=True)
+            if target_path.exists():
+                with contextlib.suppress(sqlite3.Error):
+                    pconn = open_db(target_path)
+                    try:
+                        ps = int(pconn.execute("PRAGMA page_size").fetchone()[0])
+                        if ps > 0:
+                            target_page_size = ps
+                    finally:
+                        pconn.close()
             fd, sname = tempfile.mkstemp(dir=str(target_path.parent), prefix=f".{target_path.name}.rebuild-", suffix=".tmp")
             os.close(fd)
             stage_path = Path(sname)
@@ -227,7 +375,14 @@ def index_files(
         n_new = n_reused = total = 0
         gone_paths, todo, current_paths = [], [], set()
         try:
-            conn = open_db(stage_path if stage_path is not None else target_db, write=True)
+            if stage_path is not None:
+                conn = open_db(stage_path, write=False)
+                if target_page_size:
+                    conn.execute(f"PRAGMA page_size={target_page_size}")
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+            else:
+                conn = open_db(target_db, write=True)
             if not full:
                 require_current_schema(conn, spec=sp, check_model=True, allow_empty=True)
             init_db(conn, sp, full=full)
@@ -301,6 +456,7 @@ def index_files(
                 for cid, m, tx in conn.execute("SELECT id, meta, text FROM chunks WHERE path=?", (rp_del,)).fetchall():
                     conn.execute("INSERT INTO chunks_fts(chunks_fts, rowid, meta, text) VALUES('delete', ?, ?, ?)", (cid, m or "", tx))
                     conn.execute("INSERT INTO chunks_fts_words(chunks_fts_words, rowid, meta, text) VALUES('delete', ?, ?, ?)", (cid, m or "", tx))
+                    conn.execute("DELETE FROM chunks_nfkc WHERE chunk_id=?", (cid,))
                 conn.execute("DELETE FROM chunks WHERE path=?", (rp_del,))
 
             if gone_paths or prepared:
@@ -321,6 +477,12 @@ def index_files(
                             )
                             conn.execute("INSERT INTO chunks_fts(rowid, meta, text) VALUES (?,?,?)", (cur.lastrowid, c["meta"], c["text"]))
                             conn.execute("INSERT INTO chunks_fts_words(rowid, meta, text) VALUES (?,?,?)", (cur.lastrowid, c["meta"], c["text"]))
+                            mf, tf = nfkc_diff_text(c["meta"]), nfkc_diff_text(c["text"])
+                            if mf or tf:
+                                conn.execute(
+                                    "INSERT INTO chunks_nfkc(chunk_id, meta_fold, text_fold) VALUES (?,?,?)",
+                                    (cur.lastrowid, mf, tf),
+                                )
                         conn.execute("INSERT OR REPLACE INTO files(path, mtime, size) VALUES (?,?,?)", (rp, st.st_mtime, st.st_size))
                         n_new += f_new
                         n_reused += len(chs) - f_new
@@ -339,17 +501,17 @@ def index_files(
                         old = open_db(target_path)
                         try:
                             old_tables = {r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                            old_schema = None
+                            old_meta: dict[str, str] = {}
                             if "index_meta" in old_tables:
                                 old_meta = {str(k): str(v) for k, v in old.execute("SELECT key, value FROM index_meta")}
-                                old_schema = old_meta.get("schema_version")
+                            old_schema = old_meta.get("schema_version")
                             if "embed_cache" in old_tables:
                                 rows = [
                                     (mkey, r[1], r[2], r[3])
                                     for r in old.execute("SELECT model, text_hash, embedding, updated_at FROM embed_cache WHERE model=?", (mkey,))
                                     if isinstance(r[2], (bytes, bytearray, memoryview)) and len(r[2]) == exp
                                 ]
-                                if sp.pooling == "mean" and old_schema == "2":
+                                if _can_migrate_legacy_cache(old_schema, old_meta, sp):
                                     rows.extend(
                                         (mkey, r[1], r[2], r[3])
                                         for r in old.execute("SELECT model, text_hash, embedding, updated_at FROM embed_cache WHERE model=?", (legacy_mkey,))
@@ -362,17 +524,34 @@ def index_files(
                         finally:
                             old.close()
                 conn.commit()
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.execute("PRAGMA journal_mode=DELETE")
                 if target_exists:
-                    dst = open_db(target_path, write=True)
+                    recovered = False
+                    dst = None
                     try:
-                        conn.backup(dst)
-                        dst.commit()
+                        try:
+                            dst = open_db(target_path, write=False)
+                            _backup_with_deadline(conn, dst)
+                            dst.commit()
+                        except sqlite3.DatabaseError as exc:
+                            if not _is_corrupt_db_error(exc):
+                                raise
+                            if dst is not None:
+                                dst.close()
+                                dst = None
+                            conn.close()
+                            conn = None
+                            _quarantine_and_replace(stage_path, target_path)
+                            stage_moved = True
+                            recovered = True
                     finally:
-                        dst.close()
-                    conn.close()
-                    conn = None
+                        if dst is not None:
+                            dst.close()
+                    if not recovered:
+                        conn.close()
+                        conn = None
                 else:
-                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                     conn.close()
                     conn = None
                     config.align_permissions(stage_path, target_path)
@@ -461,14 +640,15 @@ def inspect_index_status(
 
     conn = open_db(target_db)
     try:
-        meta = require_current_schema(conn, spec=sp, check_model=True)
-        staleness = inspect_staleness(conn, db_path=target_db, files=file_list, root=display_root)
-        n_chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-        n_cache = (
-            conn.execute("SELECT COUNT(*) FROM embed_cache").fetchone()[0]
-            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='embed_cache'").fetchone()
-            else 0
-        )
+        with read_snapshot(conn):
+            meta = require_current_schema(conn, spec=sp, check_model=True)
+            staleness = inspect_staleness(conn, db_path=target_db, files=file_list, root=display_root)
+            n_chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+            n_cache = (
+                conn.execute("SELECT COUNT(*) FROM embed_cache").fetchone()[0]
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='embed_cache'").fetchone()
+                else 0
+            )
         fts_ok, fts_skip = None, None
         if check_fts:
             try:

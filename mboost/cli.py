@@ -106,14 +106,15 @@ def cmd_search(args, cfg: config.AppConfig) -> None:
     try:
         conn = db.open_db(db_path)
         try:
-            db.require_current_schema(conn, spec=cfg.model_spec, check_model=not args.fts_only)
             if not args.no_stale_check:
-                try:
-                    st = db.inspect_staleness(conn, cfg=cfg, db_path=db_path)
-                    if notice := db.format_staleness_notice(st):
-                        print(notice + ("" if args.json else "\n"), file=sys.stderr if args.json else sys.stdout)
-                except OSError:
-                    pass
+                with db.read_snapshot(conn):
+                    db.require_current_schema(conn, spec=cfg.model_spec, check_model=not args.fts_only)
+                    try:
+                        st = db.inspect_staleness(conn, cfg=cfg, db_path=db_path)
+                        if notice := db.format_staleness_notice(st):
+                            print(notice + ("" if args.json else "\n"), file=sys.stderr if args.json else sys.stdout)
+                    except OSError:
+                        pass
             results = search.hybrid_search(
                 conn,
                 args.query,
@@ -123,7 +124,6 @@ def cmd_search(args, cfg: config.AppConfig) -> None:
                 path_filter=args.path,
                 explain=args.explain,
                 cfg=cfg,
-                _schema_checked=True,
             )
         finally:
             conn.close()
@@ -226,12 +226,11 @@ def cmd_lint(args, cfg: config.AppConfig) -> None:
 
     today_val = None
     if args.today is not None:
-        raw_today = args.today.strip()
         try:
-            today_val = datetime.date.fromisoformat(raw_today)
+            today_val = datetime.date.fromisoformat(args.today)
         except ValueError:
             today_val = None
-        if today_val is None or today_val.isoformat() != raw_today:
+        if today_val is None or today_val.isoformat() != args.today:
             _die(f"Invalid --today date (expected YYYY-MM-DD): {args.today}", 2)
     try:
         data = lint.collect_lint(

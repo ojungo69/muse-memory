@@ -5,11 +5,13 @@ import hashlib
 import os
 import sqlite3
 import threading
+import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from mboost import config, db
+from mboost import config, db, search
 
 
 def _dummy_spec(dim: int = 8, key: str = "dummy", name: str = "example/dummy") -> config.ModelSpec:
@@ -319,7 +321,7 @@ def test_dual_fts_incremental_update_and_delete_stay_in_sync(tmp_path):
     mem = root / "memory"
     mem.mkdir(parents=True)
     f1 = mem / "2026-12-01.md"
-    f1.write_text("# OldTopic\nCafé München original note.\n", encoding="utf-8")
+    f1.write_text("# OldTopic\nCafé München AＩ original note.\n", encoding="utf-8")
     db_path = tmp_path / "index.db"
     spec = _dummy_spec(8)
     embed_fn, _ = _dummy_embed(8)
@@ -332,9 +334,10 @@ def test_dual_fts_incremental_update_and_delete_stay_in_sync(tmp_path):
 
     conn = db.open_db(db_path)
     try:
-        # Old tokens removed from both FTS5 tables; new tokens present
+        # Old tokens removed from both FTS5 tables and chunks_nfkc; new tokens present
         assert conn.execute("SELECT rowid FROM chunks_fts_words WHERE chunks_fts_words MATCH '\"munchen\"'").fetchall() == []
         assert conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH '\"OldTopic\"'").fetchall() == []
+        assert conn.execute("SELECT COUNT(*) FROM chunks_nfkc").fetchone()[0] == 0
         assert len(conn.execute("SELECT rowid FROM chunks_fts_words WHERE chunks_fts_words MATCH '\"Go\"'").fetchall()) == 1
     finally:
         conn.close()
@@ -405,8 +408,9 @@ def test_v2_to_v3_upgrade_with_open_wal_reader_and_pending_wal(tmp_path, monkeyp
         while not stop_evt.is_set():
             r = db.open_db(db_path)
             try:
-                sv = r.execute("SELECT value FROM index_meta WHERE key='schema_version'").fetchone()[0]
-                cnt = r.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+                with db.read_snapshot(r):
+                    sv = r.execute("SELECT value FROM index_meta WHERE key='schema_version'").fetchone()[0]
+                    cnt = r.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
                 assert (sv, cnt) in {("2", 25), ("3", 1)}
             except Exception as exc:
                 reader_errors.append(exc)
@@ -450,8 +454,8 @@ def test_pooling_change_identity_cache_isolation_and_v2_cache_migration(tmp_path
     f1 = mem / "2026-12-09.md"
     f1.write_text("# Pooling\nVector pooling identity check.\n", encoding="utf-8")
 
-    spec_mean = config.ModelSpec("same", "example/same", "example/same", "m.onnx", "tok.json", dim=4, pooling="mean")
-    spec_cls = config.ModelSpec("same", "example/same", "example/same", "m.onnx", "tok.json", dim=4, pooling="cls")
+    spec_mean = config.ModelSpec("same", "example/same", "example/same", "m.onnx", "tok.json", dim=4, query_prefix="query: ", pooling="mean")
+    spec_cls = config.ModelSpec("same", "example/same", "example/same", "m.onnx", "tok.json", dim=4, query_prefix="query: ", pooling="cls")
     ef_mean = lambda xs: [np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32) for _ in xs]
     ef_cls = lambda xs: [np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32) for _ in xs]
 
@@ -509,7 +513,8 @@ def test_pooling_change_identity_cache_isolation_and_v2_cache_migration(tmp_path
             "CREATE TABLE embed_cache(model TEXT NOT NULL, text_hash TEXT NOT NULL, embedding BLOB NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (model, text_hash));"
             "INSERT INTO index_meta VALUES ('schema_version', '2'), ('model_name', 'example/same'), ('dim', '4');"
         )
-        legacy_key = db._legacy_cache_model_key(spec_mean)
+        # Seed the historical v2 key format as a literal (with nonempty query_prefix)
+        legacy_key = "example/same|4d|query: "
         qh = hashlib.sha256("v2 cached".encode("utf-8")).hexdigest()
         c.execute("INSERT INTO embed_cache VALUES (?,?,?,?)", (legacy_key, qh, np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32).tobytes(), "2026-12-01"))
         c.commit()
@@ -534,4 +539,284 @@ def test_pooling_change_identity_cache_isolation_and_v2_cache_migration(tmp_path
         assert not hit_vc and np.allclose(vc, [0.0, 1.0, 0.0, 0.0])
     finally:
         cc.close()
+
+
+def test_full_rebuild_recovers_corrupt_and_notadb_indexes(tmp_path, monkeypatch):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-09.md"
+    f1.write_text("# Recovery\nClean rebuilt note.\n", encoding="utf-8")
+    spec = _dummy_spec(8)
+    embed_fn, _ = _dummy_embed(8)
+
+    # 1. SQLITE_NOTADB (garbage main file + stale WAL/SHM sidecars)
+    db_bad = tmp_path / "notadb.db"
+    db_bad.write_bytes(b"not a valid sqlite database file at all")
+    Path(f"{db_bad}-wal").write_bytes(b"stale wal")
+    Path(f"{db_bad}-shm").write_bytes(b"stale shm")
+
+    res = db.index_files(full=True, db_path=db_bad, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    assert res["total_chunks"] == 1
+    assert not Path(f"{db_bad}-wal").exists() and not Path(f"{db_bad}-shm").exists()
+    assert not list(tmp_path.glob(".notadb.db.corrupt-*"))
+    st = db.inspect_index_status(db_path=db_bad, files=[f1], root=root, spec=spec, check_fts=True)
+    assert st["chunks"] == 1 and st["fts_ok"] is True
+
+    # 2. Truncated DB file
+    db_trunc = tmp_path / "trunc.db"
+    db.index_files(full=True, db_path=db_trunc, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    db_trunc.write_bytes(db_trunc.read_bytes()[:200])
+    db.index_files(full=True, db_path=db_trunc, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    st_t = db.inspect_index_status(db_path=db_trunc, files=[f1], root=root, spec=spec, check_fts=True)
+    assert st_t["chunks"] == 1 and st_t["fts_ok"] is True
+
+    # 3. Simulated SQLITE_CORRUPT during backup triggers quarantine-and-replace recovery
+    db_corrupt = tmp_path / "corrupt.db"
+    db.index_files(full=True, db_path=db_corrupt, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    c_wal = db.open_db(db_corrupt, write=True)
+    c_wal.execute("PRAGMA wal_autocheckpoint=0")
+    c_wal.execute("UPDATE index_meta SET value='3' WHERE key='schema_version'")
+    c_wal.commit()
+    c_wal.close()
+
+    def raise_corrupt(_src, _dst):
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(db, "_backup_with_deadline", raise_corrupt)
+    db.index_files(full=True, db_path=db_corrupt, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    assert not Path(f"{db_corrupt}-wal").exists() and not Path(f"{db_corrupt}-shm").exists()
+    st_c = db.inspect_index_status(db_path=db_corrupt, files=[f1], root=root, spec=spec, check_fts=True)
+    assert st_c["chunks"] == 1 and st_c["fts_ok"] is True
+
+
+def test_backup_handles_delete_mode_reader_and_8k_wal_page_size(tmp_path):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-09.md"
+    f1.write_text("# OldNote\nInitial content.\n", encoding="utf-8")
+    spec = _dummy_spec(8)
+    embed_fn, _ = _dummy_embed(8)
+
+    # 1. DELETE-mode destination with active reader holding a short read snapshot
+    db_del = tmp_path / "delete_mode.db"
+    db.index_files(full=True, db_path=db_del, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    rd_started = threading.Event()
+    rd_errors: list[Exception] = []
+
+    def short_reader():
+        r = db.open_db(db_del)
+        try:
+            with db.read_snapshot(r):
+                assert r.execute("SELECT heading FROM chunks").fetchall() == [("OldNote",)]
+                rd_started.set()
+                time.sleep(0.15)
+                assert r.execute("SELECT heading FROM chunks").fetchall() == [("OldNote",)]
+        except Exception as exc:
+            rd_errors.append(exc)
+        finally:
+            r.close()
+
+    th = threading.Thread(target=short_reader)
+    th.start()
+    rd_started.wait()
+    f1.write_text("# NewNote\nUpdated content.\n", encoding="utf-8")
+    db.index_files(full=True, db_path=db_del, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    th.join()
+    assert rd_errors == []
+    c_chk = sqlite3.connect(db_del)
+    try:
+        assert c_chk.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+        assert c_chk.execute("SELECT heading FROM chunks").fetchall() == [("NewNote",)]
+    finally:
+        c_chk.close()
+
+    # 2. 8 KiB WAL destination with open WAL reader
+    db_8k = tmp_path / "wal8k.db"
+    c8 = sqlite3.connect(db_8k)
+    c8.execute("PRAGMA page_size=8192")
+    c8.execute("PRAGMA journal_mode=WAL")
+    c8.execute("CREATE TABLE legacy(v TEXT)")
+    c8.execute("INSERT INTO legacy VALUES ('old8k')")
+    c8.commit()
+    wal_reader = sqlite3.connect(db_8k)
+    wal_reader.execute("BEGIN")
+    assert wal_reader.execute("SELECT v FROM legacy").fetchone() == ("old8k",)
+    c8.close()
+    try:
+        db.index_files(full=True, db_path=db_8k, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+        c8_after = sqlite3.connect(db_8k)
+        try:
+            assert c8_after.execute("PRAGMA page_size").fetchone()[0] == 8192
+            assert c8_after.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+            assert c8_after.execute("SELECT heading FROM chunks").fetchall() == [("NewNote",)]
+        finally:
+            c8_after.close()
+        assert wal_reader.execute("SELECT v FROM legacy").fetchone() == ("old8k",)
+    finally:
+        wal_reader.close()
+
+
+def test_backup_respects_monotonic_deadline_on_writer_contention(tmp_path, monkeypatch):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-09.md"
+    f1.write_text("# Locked\nContention test.\n", encoding="utf-8")
+    db_path = tmp_path / "locked.db"
+    spec = _dummy_spec(8)
+    embed_fn, _ = _dummy_embed(8)
+
+    db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    cw = db.open_db(db_path, write=True)
+    cw.close()
+
+    locked_evt = threading.Event()
+    release_evt = threading.Event()
+
+    def hold_writer():
+        w = sqlite3.connect(db_path)
+        w.execute("BEGIN IMMEDIATE")
+        locked_evt.set()
+        release_evt.wait(timeout=2.0)
+        w.rollback()
+        w.close()
+
+    th = threading.Thread(target=hold_writer)
+    th.start()
+    locked_evt.wait()
+    monkeypatch.setattr(db, "BUSY_TIMEOUT_MS", 30)
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(sqlite3.OperationalError) as exc_info:
+            db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+        elapsed = time.monotonic() - t0
+        assert db._is_write_contention(exc_info.value)
+        assert elapsed < 0.5
+    finally:
+        release_evt.set()
+        th.join()
+
+    assert not list(tmp_path.glob("*.rebuild-*.tmp"))
+    st = db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)
+    assert st["chunks"] == 1 and st["fts_ok"] is True
+
+
+def test_freshly_staged_index_is_delete_mode_single_readonly_file(tmp_path):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-09.md"
+    f1.write_text("# Portable\nSingle read-only file test.\n", encoding="utf-8")
+    ro_dir = tmp_path / "ro_dist"
+    ro_dir.mkdir()
+    db_path = ro_dir / "index.db"
+    spec = _dummy_spec(8)
+    embed_fn, _ = _dummy_embed(8)
+
+    db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    # SQLite header bytes 18-19 are (1, 1) for rollback journal (DELETE), not (2, 2) for WAL
+    assert db_path.read_bytes()[18:20] == b"\x01\x01"
+    assert not Path(f"{db_path}-wal").exists() and not Path(f"{db_path}-shm").exists()
+
+    # Block any -shm creation (even under root) and also set read-only permissions (enforced on non-root)
+    shm_blocker = ro_dir / "index.db-shm"
+    shm_blocker.mkdir()
+    os.chmod(db_path, 0o444)
+    os.chmod(ro_dir, 0o555)
+    try:
+        ro = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            hits = search.hybrid_search(ro, "Portable", fts_only=True, spec=spec)
+            assert hits and hits[0]["heading"] == "Portable"
+        finally:
+            ro.close()
+        conn = db.open_db(db_path)
+        try:
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+            hits2 = search.hybrid_search(conn, "Portable", fts_only=True, spec=spec)
+            assert hits2 and hits2[0]["heading"] == "Portable"
+        finally:
+            conn.close()
+    finally:
+        os.chmod(ro_dir, 0o755)
+        os.chmod(db_path, 0o644)
+
+
+def test_unmarked_v3_cls_requires_rebuild_and_released_v3_cache_migration(tmp_path):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f1 = mem / "2026-12-09.md"
+    f1.write_text("# LegacyV3\nPooling migration check.\n", encoding="utf-8")
+
+    # 1. Pre-fix unmarked v3 index containing legacy CLS chunk vectors must NOT pass as mean
+    spec_mean = config.ModelSpec("custom", "example/custom", "example/custom", "m.onnx", "tok.json", dim=4, query_prefix="query: ", pooling="mean")
+    spec_cls = config.ModelSpec("custom", "example/custom", "example/custom", "m.onnx", "tok.json", dim=4, query_prefix="query: ", pooling="cls")
+    ef_mean = lambda xs: [np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32) for _ in xs]
+    ef_cls = lambda xs: [np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32) for _ in xs]
+
+    cls_db = tmp_path / "unmarked_cls_v3.db"
+    db.index_files(full=True, db_path=cls_db, files=[f1], root=root, spec=spec_cls, embed_fn=ef_cls, verbose=False)
+    c = sqlite3.connect(cls_db)
+    c.execute("DELETE FROM index_meta WHERE key='pooling'")
+    qh = hashlib.sha256("ambiguous query".encode("utf-8")).hexdigest()
+    c.execute(
+        "INSERT INTO embed_cache VALUES (?,?,?,?)",
+        ("example/custom|4d|query: ", qh, np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32).tobytes(), "2026-12-09"),
+    )
+    c.commit()
+    with pytest.raises(db.IndexSchemaError, match="pooling"):
+        db.require_current_schema(c, spec=spec_mean, check_model=True)
+    c.close()
+
+    # Incremental index auto-rebuilds chunks to mean vectors and invalidates ambiguous custom legacy cache
+    db.index_files(full=False, db_path=cls_db, files=[f1], root=root, spec=spec_mean, embed_fn=ef_mean, verbose=False)
+    cm = db.open_db(cls_db)
+    try:
+        chunk_vec = np.frombuffer(cm.execute("SELECT embedding FROM chunks LIMIT 1").fetchone()[0], dtype=np.float32)
+        assert np.allclose(chunk_vec, [1.0, 0.0, 0.0, 0.0])
+        assert cm.execute("SELECT COUNT(*) FROM embed_cache").fetchone()[0] == 0
+    finally:
+        cm.close()
+
+    # 2. Released v0.2.0 (aa3c464) unmarked v3 index for a built-in mean-pooled preset migrates its cache
+    e5 = config.get_model_specs()["multilingual-e5-small"]
+    vec_e5 = (np.ones(e5.dim, dtype=np.float32) / np.sqrt(e5.dim)).astype(np.float32)
+    ef_e5 = lambda xs: [vec_e5.copy() for _ in xs]
+    ef_zero_sentinel = lambda xs: [np.eye(1, e5.dim, dtype=np.float32)[0] for _ in xs]
+
+    v3_rel_db = tmp_path / "released_v020_v3.db"
+    cr = sqlite3.connect(v3_rel_db)
+    cr.executescript(
+        "CREATE TABLE index_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "CREATE TABLE files(path TEXT PRIMARY KEY, mtime REAL, size INTEGER);"
+        "CREATE TABLE chunks(id INTEGER PRIMARY KEY, path TEXT NOT NULL, heading TEXT NOT NULL,"
+        " heading_path TEXT NOT NULL DEFAULT '', doc_date TEXT NOT NULL DEFAULT '', start_line INTEGER NOT NULL,"
+        " meta TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, embedding BLOB NOT NULL);"
+        "CREATE VIRTUAL TABLE chunks_fts USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='trigram');"
+        "CREATE VIRTUAL TABLE chunks_fts_words USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2');"
+        "CREATE TABLE embed_cache(model TEXT NOT NULL, text_hash TEXT NOT NULL, embedding BLOB NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (model, text_hash));"
+        "INSERT INTO index_meta VALUES ('schema_version', '3'), ('model_name', 'intfloat/multilingual-e5-small'), ('dim', '384');"
+    )
+    qh_rel = hashlib.sha256("released v3 cached query".encode("utf-8")).hexdigest()
+    cr.execute(
+        "INSERT INTO embed_cache VALUES (?,?,?,?)",
+        ("intfloat/multilingual-e5-small|384d|query: ", qh_rel, vec_e5.tobytes(), "2026-12-09"),
+    )
+    cr.commit()
+    with pytest.raises(db.IndexSchemaError):
+        db.require_current_schema(cr, spec=e5, check_model=True)
+    cr.close()
+
+    db.index_files(full=True, db_path=v3_rel_db, files=[f1], root=root, spec=e5, embed_fn=ef_e5, verbose=False)
+    cr2 = db.open_db(v3_rel_db)
+    try:
+        got_v, got_hit = db.get_cached_query_embedding(cr2, "released v3 cached query", spec=e5, embed_fn=ef_zero_sentinel)
+        assert got_hit and np.allclose(got_v, vec_e5)
+    finally:
+        cr2.close()
+    st_rel = db.inspect_index_status(db_path=v3_rel_db, files=[f1], root=root, spec=e5, check_fts=True)
+    assert st_rel["pooling"] == "mean" and st_rel["embed_cache"] == 1 and st_rel["fts_ok"] is True
 

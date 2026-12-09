@@ -126,12 +126,12 @@ Single-tokenizer FTS5 fails on either unspaced Asian scripts or Latin/European l
 
 ### 2. Confidence-Gated RRF, Cosine Margin, `--explain` & Fast Path
 
-- **Confidence-gated RRF with vector cosine margin**: Scales lexical weight dynamically from per-unit BM25 density while incorporating relative cosine similarity margins:
-  - `conf = min(1.0, (max_bm25 / n_units) / 3.0)`
-  - `w_FTS = 0.35 + 1.45 * conf` (range `[0.35, 1.80]`), `k = 20`, `0.30` relative BM25 factor
+- **Confidence-gated RRF with vector cosine margin**: Scales lexical weight dynamically from per-unit lexical score density (`max_lex = max(fts_bm25 + fts_short_idf)` across lexical candidates) while incorporating relative cosine similarity margins:
+  - `conf = min(1.0, (max_lex / n_units) / 3.0)`
+  - `w_FTS = 0.35 + 1.45 * conf` (range `[0.35, 1.80]`), `k = 20`, `0.30` relative lexical factor (`lex / max_lex`)
   - Vector contribution scales by `0.75 + 0.25 * (cos / max_cos)` (`HYBRID_REL_VEC_MIX = 0.25`)
   - Exact keyword matches keep full lexical priority, while weak/incidental lexical overlap yields cleanly to strong semantic paraphrase matches.
-- **Ranking diagnostics (`--explain`)**: Pass `mboost search "..." --explain` (or `--explain --json`) to inspect per-result `rrf`, `fts`, `vec`, `fts_weight`, `fts_bm25`, `fts_short_idf`, `fts_rank`, `vec_sim`, and `vec_rank`.
+- **Ranking diagnostics (`--explain`)**: Pass `mboost search "..." --explain` (or `--explain --json`) to inspect per-result `rrf`, `fts`, `vec`, `fts_weight`, `fts_bm25`, `fts_short_idf` (covering 1–2 char IDF and normalized fallback IDF when FTS5 misses), `fts_rank`, `vec_sim`, and `vec_rank`.
 - **Single-connection fast path (`--no-stale-check`)**: `mboost search` opens `index.db` once and uses a lightweight `files` staleness probe without `COUNT(*)` overhead; pass `--no-stale-check` in tight agent loops to skip per-query corpus `stat()` walks entirely.
 - **Metadata injection & pre-filters**: `[rel_path | H1 > H2 | YYYY-MM-DD]` is indexed in FTS `meta` and prepended to embedded text while keeping `chunks.text` raw. `--since` and `--path` pre-filter candidate IDs before FTS5 and pre-allocated NumPy dot-product scoring.
 - **Query embedding cache (`embed_cache`)**: Repeated queries reuse cached normalized vectors inside `index.db` (preserved across `index --full` staged rebuilds for the same model).
@@ -227,7 +227,7 @@ Reload and enable the `mboost-index.timer` unit through your systemd user manage
 
 ## Limitations & Upgrading
 
-- **Upgrading from v0.1.0 (schema v2 → v3) or switching models**: `mboost index` automatically detects schema version or model/dimension changes and executes an atomic staged full rebuild. `mboost search` prints a clear rebuild instruction until `mboost index` is run.
+- **Upgrading from v0.1.0 (schema v2 → v3), pre-pooling v3 indexes, or switching models**: `mboost index` automatically detects schema version, missing pooling metadata, or model/dimension/pooling changes and executes an atomic staged full rebuild. `mboost search` prints a clear rebuild instruction until `mboost index` is run. Query cache rows (`embed_cache`) migrate automatically for schema v2 and built-in v0.2.0 mean-pooled presets, while ambiguous unmarked custom v3 caches (whose original pooling cannot be verified) are invalidated and recomputed on demand.
 - **Chunk sizing (`max_chunk_chars`)**: Defaults to `1200` characters. For dense CJK or code-heavy corpora indexed with 512-token Transformer models (`multilingual-e5-small`, `ruri-v3-30m`), setting `max_chunk_chars = 900` (or `1000`) in `mboost.toml` avoids tail token truncation.
 - **Heuristics language coverage**: Default `mboost lint` (`mode=conventions`, `⏳ OPEN` / `✅ DONE`) is language-agnostic. Opt-in `--heuristics` covers English and Japanese pending/completion/stale wordings.
 - **Single-user local UTF-8 POSIX scope**: Designed for plain local filesystem paths on single-user machines (not remote SQLite URI/VFS paths or multi-tenant shared filesystems).
