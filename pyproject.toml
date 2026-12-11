@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "muse-memory"
-version = "0.2.0"
+version = "0.2.1"
 description = "Read-only offline multilingual SQLite hybrid search (dual FTS5 + local ONNX embeddings) and freshness lint for Markdown memory corpora."
 readme = "README.md"
 license = "MIT"

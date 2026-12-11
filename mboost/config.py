@@ -44,6 +44,9 @@ class ModelSpec:
     languages: str = ""
     approx_size_mb: int = 0
     license: str = ""
+    # Specs that share one downloaded model (e.g. the same ONNX truncated to a
+    # different dim) point cache_dir_name at the sibling spec's key.
+    cache_dir_name: str = ""
 
 
 def select_static_onnx_variant() -> str:
@@ -103,6 +106,21 @@ def get_model_specs() -> dict[str, ModelSpec]:
             languages="JA, EN (ultra-fast CPU)",
             approx_size_mb=34,
             license="MIT",
+        ),
+        "static-embedding-japanese-1024": ModelSpec(
+            "static-embedding-japanese-1024",
+            "hotchpotch/static-embedding-japanese@1024d",
+            "hotchpotch/static-embedding-japanese",
+            select_static_onnx_variant(),
+            "0_StaticEmbedding/tokenizer.json",
+            dim=1024,
+            max_length=512,
+            batch_size=64,
+            pooling="mean",
+            languages="JA, EN (ultra-fast CPU, full 1024d)",
+            approx_size_mb=34,
+            license="MIT",
+            cache_dir_name="static-embedding-japanese",
         ),
         "ruri-v3-30m": ModelSpec(
             "ruri-v3-30m",

@@ -1077,3 +1077,50 @@ def test_schema_v3_to_v4_upgrade_preserves_marked_cache_and_blocks_v3_writer_han
     finally:
         c4.close()
 
+
+
+def test_index_files_dedupes_path_aliases(tmp_path):
+    root = tmp_path / "vault"
+    mem_dir = root / "memory"
+    mem_dir.mkdir(parents=True)
+    f1 = mem_dir / "2026-11-25.md"
+    f1.write_text("# Note\nfirst version\n", encoding="utf-8")
+    db_path = tmp_path / "index.db"
+    spec = _dummy_spec(8)
+    embed_fn, _ = _dummy_embed(8)
+    db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+
+    f1.write_text("# Note\nsecond version with more text\n", encoding="utf-8")
+    alias = mem_dir / ".." / "memory" / "2026-11-25.md"
+    res = db.index_files(db_path=db_path, files=[f1, alias], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    assert res["files_indexed"] == 1
+    conn = db.open_db(db_path)
+    try:
+        rows = conn.execute("SELECT text FROM chunks").fetchall()
+        assert len(rows) == 1 and "second version" in rows[0][0]
+        assert conn.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_refresh_only_model_mismatch_raises_instead_of_rebuilding(tmp_path):
+    root = tmp_path / "vault"
+    mem_dir = root / "memory"
+    mem_dir.mkdir(parents=True)
+    f1 = mem_dir / "2026-11-25.md"
+    f1.write_text("# Note\nfirst version\n", encoding="utf-8")
+    db_path = tmp_path / "index.db"
+    spec_a = _dummy_spec(8, key="dummy-a", name="example/a")
+    spec_b = _dummy_spec(8, key="dummy-b", name="example/b")
+    embed_fn, _ = _dummy_embed(8)
+    db.index_files(full=True, db_path=db_path, files=[f1], root=root, spec=spec_a, embed_fn=embed_fn, verbose=False)
+
+    f1.write_text("# Note\nedited version\n", encoding="utf-8")
+    with pytest.raises(db.IndexSchemaError):
+        db.index_files(db_path=db_path, files=[f1], root=root, spec=spec_b, embed_fn=embed_fn, verbose=False, refresh_only=True)
+    # The index still belongs to model A (no silent rebuild).
+    conn = db.open_db(db_path)
+    try:
+        db.require_current_schema(conn, spec=spec_a, check_model=True)
+    finally:
+        conn.close()

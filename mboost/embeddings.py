@@ -44,7 +44,7 @@ def normalize_vector(vec) -> "np.ndarray":
 def model_cache_paths(
     spec: config.ModelSpec, cache_dir: Path | None = None, *, cfg: config.AppConfig | None = None
 ) -> tuple[Path, Path, Path]:
-    mdir = _resolve_cache_dir(cache_dir, cfg) / spec.key
+    mdir = _resolve_cache_dir(cache_dir, cfg) / (spec.cache_dir_name or spec.key)
     return mdir, mdir / Path(spec.onnx_file).name, mdir / Path(spec.tokenizer_file).name
 
 
@@ -130,6 +130,8 @@ class _LocalEmbedder:
         self.session = ort.InferenceSession(str(onnx_path), sess_options=opts, providers=["CPUExecutionProvider"])
         self.input_names = {i.name for i in self.session.get_inputs()}
         self.tokenizer = Tokenizer.from_file(str(tok_path))
+        # encode_batch_fast (tokenizers >= 0.20) skips offset tracking, which embedding never uses (~2.5x faster).
+        self._encode_batch = getattr(self.tokenizer, "encode_batch_fast", self.tokenizer.encode_batch)
         pad = self.tokenizer.token_to_id("<pad>")
         pad = self.tokenizer.token_to_id("[PAD]") if pad is None else pad
         self.tokenizer.enable_padding(pad_id=0 if pad is None else pad)
@@ -148,7 +150,7 @@ class _LocalEmbedder:
         bs = max(1, self.spec.batch_size)
         for s in range(0, n, bs):
             idxs = order[s : s + bs]
-            encs = self.tokenizer.encode_batch([prefixed[i] for i in idxs])
+            encs = self._encode_batch([prefixed[i] for i in idxs])
             ids = np.array([e.ids for e in encs], dtype=np.int64)
             mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
             feed: dict[str, np.ndarray] = {"input_ids": ids}
@@ -182,7 +184,9 @@ def get_embedder(
     sp = _resolve_spec(spec, cfg)
     root = _resolve_cache_dir(cache_dir, cfg)
     nt = threads if threads is not None else (cfg.local_threads if cfg is not None else config.local_threads())
-    key = (sp.key, sp.onnx_file, sp.pooling, str(root), nt)
+    model_dir, _, _ = model_cache_paths(sp, root)
+    # Key on the resolved model directory (honors cache_dir_name), not just the cache root.
+    key = (sp.key, sp.onnx_file, sp.pooling, sp.dim, str(model_dir), nt)
     if (emb := _EMBEDDER_CACHE.get(key)) is None:
         emb = _LocalEmbedder(sp, *ensure_model_files(sp, cache_dir=root), nt)
         _EMBEDDER_CACHE[key] = emb

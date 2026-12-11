@@ -97,6 +97,25 @@ def open_db(db_path: Path | str, *, write: bool = False) -> sqlite3.Connection:
     return conn
 
 
+# Interactive connections (search and its auto-refresh) leave WAL checkpointing to the background/explicit
+# `index` run instead of paying ~2-3 fsyncs plus the page copy on every close. The WAL stays bounded: any commit
+# that finds it above this many pages (16 MiB at 4 KiB pages) checkpoints inline as usual.
+WAL_DEFER_PAGES = 4000
+
+
+def defer_checkpoints(conn: sqlite3.Connection) -> None:
+    conn.execute(f"PRAGMA wal_autocheckpoint={WAL_DEFER_PAGES}")
+    with contextlib.suppress(AttributeError, sqlite3.Error):  # Connection.setconfig needs Python >= 3.12
+        conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+
+
+def checkpoint_wal(conn: sqlite3.Connection) -> None:
+    """Fold the WAL back into the main file (explicit/background `index`); PASSIVE never blocks on a
+    live reader, so a checkpoint cannot stall a concurrent refresh behind the writer lock."""
+    with contextlib.suppress(sqlite3.Error):
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+
+
 @contextlib.contextmanager
 def read_snapshot(conn: sqlite3.Connection) -> Iterator[bool]:
     """Pin one SQLite read transaction unless the caller already holds a transaction."""
@@ -342,6 +361,7 @@ def index_files(
     max_chunk_chars: int | None = None,
     embed_fn: Callable[[Sequence[str]], list["np.ndarray"]] | None = None,
     verbose: bool = True,
+    refresh_only: bool = False,
 ) -> dict:
     need_cfg = cfg is None and (db_path is None or files is None or root is None or spec is None)
     app_cfg = config.load_config() if need_cfg else cfg
@@ -352,12 +372,31 @@ def index_files(
     lock_cm = config.file_lock(Path(target_db)) if _is_fs_db(target_db) else contextlib.nullcontext(True)
 
     with lock_cm:
-        file_list = list(chunking.target_files(app_cfg) if files is None else files)
+        # The same file passed twice (including via an alias: relative/absolute, symlinked, or
+        # dot-segment variants) would plan duplicate FTS deletes / duplicate chunks; dedupe by the
+        # resolved path.
+        seen_resolved: set[str] = set()
+        file_list = []
+        for p in chunking.target_files(app_cfg) if files is None else files:
+            try:
+                key = str(Path(p).resolve())
+            except OSError:
+                key = str(p)
+            if key not in seen_resolved:
+                seen_resolved.add(key)
+                file_list.append(p)
+        if refresh_only and display_root is not None and not Path(display_root).is_dir() and _is_fs_db(target_db) and Path(target_db).exists():
+            # A missing corpus root (unmounted drive, moved folder) must not look like "everything deleted".
+            raise IndexSchemaError(f"corpus directory not found: {display_root} (refusing to refresh)")
         if not full and _is_fs_db(target_db) and Path(target_db).exists():
             probe = open_db(target_db)
             try:
                 require_current_schema(probe, spec=sp, check_model=True, allow_empty=True)
             except IndexSchemaError as exc:
+                if refresh_only:
+                    # A refresh must never become a rebuild: that would undo a concurrent model switch
+                    # and drop the previous model's query cache. The caller reports the mismatch instead.
+                    raise
                 if verbose:
                     print(f"index: {exc} -> switching to staged full rebuild", flush=True)
                 full = True
@@ -396,7 +435,9 @@ def index_files(
             elif existing_fs_db:
                 conn = open_db(target_db, write=False)
                 if str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal":
-                    conn.execute("PRAGMA synchronous=NORMAL")
+                    # Index writes defer checkpointing (see defer_checkpoints), so pay the fsync at commit
+                    # time instead: a crash must not roll back an update that already reported success.
+                    conn.execute("PRAGMA synchronous=FULL")
             else:
                 conn = open_db(target_db, write=True)
             need_init = full
@@ -447,15 +488,18 @@ def index_files(
                         "indexed_text": idx_txt,
                         "digest": _sha256(idx_txt),
                     })
-                old_vecs = (
-                    {}
+                old_rows = (
+                    []
                     if full
-                    else {_sha256(chunking.format_indexed_text(m or "", t)): bytes(e) for m, t, e in conn.execute("SELECT meta, text, embedding FROM chunks WHERE path=?", (rp,))}
+                    else conn.execute(
+                        "SELECT id, heading, heading_path, doc_date, start_line, meta, text, embedding FROM chunks WHERE path=?", (rp,)
+                    ).fetchall()
                 )
+                old_vecs = {_sha256(chunking.format_indexed_text(r[5] or "", r[6])): bytes(r[7]) for r in old_rows}
                 for c in chs:
                     if c["digest"] not in old_vecs:
                         miss_texts.setdefault(c["digest"], c["indexed_text"])
-                prepared.append((rp, st, chs, old_vecs))
+                prepared.append((rp, st, chs, old_vecs, old_rows))
 
             new_blobs: dict[str, bytes] = {}
             if miss_texts:
@@ -476,42 +520,77 @@ def index_files(
                         raise ValueError(f"Embedding dimension mismatch: expected {sp.dim}, got {normed.shape}")
                     new_blobs[k] = bytes(normed.astype(np.float32).tobytes())
 
-            def _del_path(rp_del: str) -> None:
-                for cid, m, tx in conn.execute("SELECT id, meta, text FROM chunks WHERE path=?", (rp_del,)).fetchall():
-                    conn.execute("INSERT INTO chunks_fts(chunks_fts, rowid, meta, text) VALUES('delete', ?, ?, ?)", (cid, m or "", tx))
-                    conn.execute("INSERT INTO chunks_fts_words(chunks_fts_words, rowid, meta, text) VALUES('delete', ?, ?, ?)", (cid, m or "", tx))
-                    conn.execute("DELETE FROM chunks_nfkc WHERE chunk_id=?", (cid,))
-                conn.execute("DELETE FROM chunks WHERE path=?", (rp_del,))
-
             if gone_paths or prepared:
+                if refresh_only:
+                    defer_checkpoints(conn)
+                # Plan: chunks whose (meta, text) is unchanged stay in place (FTS rows untouched; only
+                # position columns are updated); everything else is deleted / inserted.
+                fts_del: list[tuple[int, str, str]] = []
+                del_ids: list[int] = []
+                updates: list[tuple] = []
+                inserts: list[tuple[str, dict, dict[str, bytes]]] = []
+                file_rows: list[tuple[str, float, int]] = []
+                per_file: list[tuple[str, int, int]] = []
+                for gone in gone_paths:
+                    rows = conn.execute("SELECT id, meta, text FROM chunks WHERE path=?", (gone,)).fetchall()
+                    fts_del.extend((int(cid), m or "", tx) for cid, m, tx in rows)
+                    del_ids.extend(int(cid) for cid, _m, _tx in rows)
+                for rp, st, chs, old_vecs, old_rows in prepared:
+                    keep: dict[tuple[str, str], list[tuple]] = {}
+                    for r in old_rows:
+                        keep.setdefault((r[5] or "", r[6]), []).append(r)
+                    for c in chs:
+                        if same := keep.get((c["meta"], c["text"])):
+                            r = same.pop(0)
+                            if (r[1], r[2], r[3], r[4]) != (c["heading"], c["heading_path"], c["doc_date"], c["start_line"]):
+                                updates.append((c["heading"], c["heading_path"], c["doc_date"], c["start_line"], r[0]))
+                        else:
+                            inserts.append((rp, c, old_vecs))
+                    for rows in keep.values():
+                        for r in rows:
+                            fts_del.append((int(r[0]), r[5] or "", r[6]))
+                            del_ids.append(int(r[0]))
+                    file_rows.append((rp, st.st_mtime, st.st_size))
+                    f_new = sum(1 for c in chs if c["digest"] not in old_vecs)
+                    per_file.append((rp, f_new, len(chs) - f_new))
+                # FTS5 keeps pending changes in memory only while rowids ascend; ordering all deletes
+                # (ascending) before all inserts (new, larger rowids) avoids a segment flush per file.
+                fts_del.sort()
                 with conn:
+                    for cid, m, tx in fts_del:
+                        conn.execute("INSERT INTO chunks_fts(chunks_fts, rowid, meta, text) VALUES('delete', ?, ?, ?)", (cid, m, tx))
+                        conn.execute("INSERT INTO chunks_fts_words(chunks_fts_words, rowid, meta, text) VALUES('delete', ?, ?, ?)", (cid, m, tx))
+                        conn.execute("DELETE FROM chunks_nfkc WHERE chunk_id=?", (cid,))
+                    for cid in del_ids:
+                        conn.execute("DELETE FROM chunks WHERE id=?", (cid,))
                     for gone in gone_paths:
-                        _del_path(gone)
                         conn.execute("DELETE FROM files WHERE path=?", (gone,))
-                    for rp, st, chs, old_vecs in prepared:
-                        if not full:
-                            _del_path(rp)
-                        f_new = 0
-                        for c in chs:
-                            blob = old_vecs.get(c["digest"]) or new_blobs[c["digest"]]
-                            f_new += int(c["digest"] not in old_vecs)
-                            cur = conn.execute(
-                                "INSERT INTO chunks(path, heading, heading_path, doc_date, start_line, meta, text, embedding) VALUES (?,?,?,?,?,?,?,?)",
-                                (rp, c["heading"], c["heading_path"], c["doc_date"], c["start_line"], c["meta"], c["text"], blob),
+                    for heading, heading_path, doc_date, start_line, cid in updates:
+                        conn.execute(
+                            "UPDATE chunks SET heading=?, heading_path=?, doc_date=?, start_line=? WHERE id=?",
+                            (heading, heading_path, doc_date, start_line, cid),
+                        )
+                    for rp, c, old_vecs in inserts:
+                        blob = old_vecs.get(c["digest"]) or new_blobs[c["digest"]]
+                        cur = conn.execute(
+                            "INSERT INTO chunks(path, heading, heading_path, doc_date, start_line, meta, text, embedding) VALUES (?,?,?,?,?,?,?,?)",
+                            (rp, c["heading"], c["heading_path"], c["doc_date"], c["start_line"], c["meta"], c["text"], blob),
+                        )
+                        conn.execute("INSERT INTO chunks_fts(rowid, meta, text) VALUES (?,?,?)", (cur.lastrowid, c["meta"], c["text"]))
+                        conn.execute("INSERT INTO chunks_fts_words(rowid, meta, text) VALUES (?,?,?)", (cur.lastrowid, c["meta"], c["text"]))
+                        mf, tf = nfkc_diff_text(c["meta"]), nfkc_diff_text(c["text"])
+                        if mf or tf:
+                            conn.execute(
+                                "INSERT INTO chunks_nfkc(chunk_id, meta_fold, text_fold) VALUES (?,?,?)",
+                                (cur.lastrowid, mf, tf),
                             )
-                            conn.execute("INSERT INTO chunks_fts(rowid, meta, text) VALUES (?,?,?)", (cur.lastrowid, c["meta"], c["text"]))
-                            conn.execute("INSERT INTO chunks_fts_words(rowid, meta, text) VALUES (?,?,?)", (cur.lastrowid, c["meta"], c["text"]))
-                            mf, tf = nfkc_diff_text(c["meta"]), nfkc_diff_text(c["text"])
-                            if mf or tf:
-                                conn.execute(
-                                    "INSERT INTO chunks_nfkc(chunk_id, meta_fold, text_fold) VALUES (?,?,?)",
-                                    (cur.lastrowid, mf, tf),
-                                )
-                        conn.execute("INSERT OR REPLACE INTO files(path, mtime, size) VALUES (?,?,?)", (rp, st.st_mtime, st.st_size))
+                    for rp, mtime, size in file_rows:
+                        conn.execute("INSERT OR REPLACE INTO files(path, mtime, size) VALUES (?,?,?)", (rp, mtime, size))
+                    for rp, f_new, f_reused in per_file:
                         n_new += f_new
-                        n_reused += len(chs) - f_new
+                        n_reused += f_reused
                         if verbose and not full:
-                            print(f"  indexed: {rp} ({f_new} new / {len(chs) - f_new} reused chunks)", flush=True)
+                            print(f"  indexed: {rp} ({f_new} new / {f_reused} reused chunks)", flush=True)
                 if verbose and not full:
                     for gone in gone_paths:
                         print(f"  deleted: {gone}", flush=True)
@@ -582,6 +661,8 @@ def index_files(
                     os.replace(stage_path, target_path)
                     stage_moved = True
             else:
+                if not refresh_only:
+                    checkpoint_wal(conn)
                 conn.close()
                 conn = None
         finally:

@@ -311,14 +311,29 @@ def test_cli_staleness_notice_channels_invalid_toml_and_ack_variants(tmp_path, m
         "- Added line after indexing.\n",
         encoding="utf-8",
     )
-    # In --json mode, staleness notice goes to stderr and stdout remains pure JSON
-    cli.main(["search", "Verify checksum", "--json", "--root", str(corpus)])
+    # Default search auto-refreshes the stale index: no notice, and the new line is searchable
+    cli.main(["search", "Added line after indexing", "--json", "--root", str(corpus)])
+    cap_auto = capsys.readouterr()
+    assert "behind the corpus" not in cap_auto.err
+    assert any("Added line after indexing" in r["text"] for r in json.loads(cap_auto.out))
+
+    # Make it stale again for the --no-refresh notice checks
+    note.write_text(
+        "# Release\n"
+        "- ⏳ OPEN (due: 2026-11-20) Verify checksum\n"
+        "- ⏳ OPEN (due: 2026-11-21) Expired snooze demo\n"
+        "- Added line after indexing.\n"
+        "- Second added line.\n",
+        encoding="utf-8",
+    )
+    # With --no-refresh, in --json mode the staleness notice goes to stderr and stdout remains pure JSON
+    cli.main(["search", "Verify checksum", "--json", "--no-refresh", "--root", str(corpus)])
     cap_json = capsys.readouterr()
     assert "behind the corpus" in cap_json.err
     assert isinstance(json.loads(cap_json.out), list)
 
-    # In text mode, staleness notice appears on stdout
-    cli.main(["search", "Verify checksum", "--root", str(corpus)])
+    # With --no-refresh, in text mode the staleness notice appears on stdout
+    cli.main(["search", "Verify checksum", "--no-refresh", "--root", str(corpus)])
     cap_txt = capsys.readouterr()
     assert "behind the corpus" in cap_txt.out
 
@@ -383,7 +398,7 @@ def test_cli_models_explain_no_stale_check_and_lint_today(tmp_path, monkeypatch,
     assert mod_json["default_model"] == "multilingual-e5-small"
     assert mod_json["active_model"] == "multilingual-e5-small"
     keys = [m["key"] for m in mod_json["models"]]
-    assert keys == ["multilingual-e5-small", "static-multilingual", "static-embedding-japanese", "ruri-v3-30m"]
+    assert keys == ["multilingual-e5-small", "static-multilingual", "static-embedding-japanese", "static-embedding-japanese-1024", "ruri-v3-30m"]
     assert all(m["cached"] is False for m in mod_json["models"])
 
     # Plant cached files for default model and verify text output reflects cached status
@@ -451,12 +466,29 @@ def test_cli_models_explain_no_stale_check_and_lint_today(tmp_path, monkeypatch,
 
     monkeypatch.setattr(db, "open_db", counting_open_db)
 
-    # Normal search opens DB ONCE and shows staleness notice + explain breakdown
+    # Normal search auto-refreshes a stale index (extra DB opens), shows no notice,
+    # and finds the refreshed content + explain breakdown
     cli.main(["search", "Aurora checklist", "--explain", "--root", str(corpus)])
     cap_exp = capsys.readouterr()
-    assert open_count == 1
-    assert "behind the corpus" in cap_exp.out
+    assert open_count > 1
+    assert "behind the corpus" not in cap_exp.out
     assert "explain: rrf=" in cap_exp.out
+
+    # --no-refresh keeps the old behavior: single DB open + staleness notice
+    note.write_text(
+        "# Release\n"
+        "- ⏳ OPEN (due: 2026-12-10) Publish v0.2.0 notes\n"
+        "- Aurora checklist verification for Go CI.\n"
+        "- Extra line.\n"
+        "- Yet another line.\n",
+        encoding="utf-8",
+    )
+    open_count = 0
+    cli.main(["search", "Aurora checklist", "--explain", "--no-refresh", "--root", str(corpus)])
+    cap_nr = capsys.readouterr()
+    assert open_count == 1
+    assert "behind the corpus" in cap_nr.out
+    assert "explain: rrf=" in cap_nr.out
 
     # --no-stale-check skips staleness notice and still opens DB once
     open_count = 0
@@ -529,3 +561,27 @@ def test_cli_blank_query_fast_path_validates_schema(tmp_path, monkeypatch, capsy
     cli.main(["search", " ", "--no-stale-check", "--fts-only", "--root", str(corpus)])
     assert capsys.readouterr().out.strip() == "No matches."
 
+
+
+def test_cli_fts_only_stale_search_stays_warn_only(tmp_path, monkeypatch, capsys):
+    corpus = tmp_path / "vault"
+    (corpus / "memory").mkdir(parents=True)
+    note = corpus / "memory" / "2026-11-25.md"
+    note.write_text("# Release\n- Aurora checklist baseline.\n", encoding="utf-8")
+    _patch_offline_embeddings(monkeypatch, corpus / ".mboost" / "model-cache")
+
+    cli.main(["index", "--root", str(corpus)])
+    capsys.readouterr()
+
+    note.write_text("# Release\n- Aurora checklist baseline.\n- Zebra marker line.\n", encoding="utf-8")
+    # --fts-only keeps the zero-download contract: it warns instead of refreshing,
+    # so the new line is not yet searchable.
+    cli.main(["search", "Zebra marker", "--fts-only", "--json", "--root", str(corpus)])
+    cap = capsys.readouterr()
+    assert "behind the corpus" in cap.err
+    assert json.loads(cap.out) == []
+
+    # A hybrid search auto-refreshes and finds it.
+    cli.main(["search", "Zebra marker", "--json", "--root", str(corpus)])
+    cap2 = capsys.readouterr()
+    assert any("Zebra marker" in r["text"] for r in json.loads(cap2.out))

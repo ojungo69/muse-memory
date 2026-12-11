@@ -105,9 +105,10 @@ your-workspace/
 | **`multilingual-e5-small`** *(既定)* | `intfloat/multilingual-e5-small` | 100 言語 | 384 / 512 | 約 129 MiB | Mean / `query: `, `passage: ` | MIT | 多言語非対称検索・言い換え検索の標準モデル |
 | `static-multilingual` | `sentence-transformers/static-similarity-mrl-multilingual-v1` | 50+ 言語 | 512 / 512 | 約 106 MiB | 事前プーリング 2D / なし | Apache-2.0 | 高速 CPU 向け多言語モデル |
 | `static-embedding-japanese` | `hotchpotch/static-embedding-japanese` | JA, EN | 512 / 512 | 約 34 MiB | 事前プーリング 2D / なし | MIT | 超軽量・高速な日英 CPU 検索（SIMD 量子化自動選択） |
+| `static-embedding-japanese-1024` | `hotchpotch/static-embedding-japanese` | JA, EN | 1024 / 512 | 約 34 MiB | 事前プーリング 2D / なし | MIT | 512 プリセットとダウンロードを共有（キャッシュ共用）、1024 次元フルベクトル |
 | `ruri-v3-30m` | `cl-nagoya/ruri-v3-30m`（`sirasagi62/ruri-v3-30m-ONNX`） | JA | 256 / 512 | 約 42 MiB | Mean / `検索クエリ: `, `検索文書: ` | Apache-2.0 | 日本語の深い言い換え検索 |
 
-- **初回原子的取得**: 初回実行時（`mboost index` またはハイブリッド `mboost search`）に `stderr` へ 1 行のダウンロード通知を出力し、Hugging Face Hub から一時ステージディレクトリ経由で ONNX モデルと `tokenizer.json` を取得・検証した後に `<data_dir>/model-cache/<model-key>/` へ原子配置します。
+- **初回原子的取得**: 初回実行時（`mboost index` またはハイブリッド `mboost search`）に `stderr` へ 1 行のダウンロード通知を出力し、Hugging Face Hub から一時ステージディレクトリ経由で ONNX モデルと `tokenizer.json` を取得・検証した後に `<data_dir>/model-cache/<model-key>/` へ原子配置します。`static-embedding-japanese-1024` プリセットは `static-embedding-japanese` のディレクトリを共有します（同一ファイル、ベクトルの次元だけが違います）。
 - **キャッシュ構築後は完全オフライン**: 2 回目以降は一切ネットワーク通信を行いません。複数コーパスでモデルを共有する場合は `MBOOST_MODEL_CACHE` を設定してください。
 - **モデル切替**: `--model <key>`・`MBOOST_MODEL=<key>`・`[search] model = "<key>"` で切替でき、次回 `mboost index` 時に自動で原子的ステージ再構築されます。
 
@@ -132,7 +133,7 @@ your-workspace/
   - ベクトル側は `0.75 + 0.25 * (cos / max_cos)`（`HYBRID_REL_VEC_MIX = 0.25`）で重み付け
   - 正確なキーワード一致を上位に保ちつつ、弱い偶発的語彙一致が言い換えベクトル一致を押し出す現象を防ぎます。
 - **スコア内訳表示（`--explain`）**: `mboost search "..." --explain`（または `--explain --json`）で、各結果の `rrf`・`fts`・`vec`・`fts_weight`・`fts_bm25`・`fts_short_idf`（1〜2 文字語 IDF および FTS5 未ヒット時の正規化フォールバック IDF を含む）・`fts_rank`・`vec_sim`・`vec_rank` を確認できます。
-- **単一接続高速パス（`--no-stale-check`）**: `mboost search` は `index.db` を 1 回だけ開き、`COUNT(*)` なしの軽量鮮度チェックを行います。エージェントの連続検索では `--no-stale-check` を指定してファイル `stat()` 走査自体を省略できます。
+- **自動リフレッシュ検索**: `mboost search` は `files` テーブルの軽量チェックで鮮度を確認し、索引が古ければ検索前に変更ファイルをロックの下で差分更新します。古い索引から黙って答えることはありません。従来の警告のみの動作は `--no-refresh`、鮮度チェック自体の省略は `--no-stale-check` で指定できます。
 - **メタデータ前置・事前フィルタ・クエリキャッシュ**: `[相対パス | H1 > H2 | YYYY-MM-DD]` を FTS の `meta` 列と埋め込み入力へ付与しつつ `chunks.text` は生本文のまま保持します。`--since` / `--path` は FTS5 および事前確保 NumPy 行列内積の前に適用され、計算済みクエリベクトルは `embed_cache` に保存されます（同一モデルでの `index --full` 再構築時も引き継ぎ）。
 
 ---

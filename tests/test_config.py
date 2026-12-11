@@ -160,6 +160,18 @@ def test_flat_root_layout_and_zero_config_non_flat(tmp_path, monkeypatch):
     assert rels == ["MEMORY.md", "roadmap.md"]
 
 
+def test_static_japanese_1024_shares_cache_dir(tmp_path):
+    from mboost import embeddings
+
+    specs = config.get_model_specs()
+    s512 = specs["static-embedding-japanese"]
+    s1024 = specs["static-embedding-japanese-1024"]
+    assert s1024.dim == 1024 and s1024.repo_id == s512.repo_id and s1024.onnx_file == s512.onnx_file
+    d512, _, _ = embeddings.model_cache_paths(s512, tmp_path)
+    d1024, _, _ = embeddings.model_cache_paths(s1024, tmp_path)
+    assert d512 == d1024
+
+
 def test_model_specs_switching_and_validation(monkeypatch):
     monkeypatch.delenv("MBOOST_MODEL", raising=False)
     specs = config.get_model_specs()
@@ -167,6 +179,7 @@ def test_model_specs_switching_and_validation(monkeypatch):
         "multilingual-e5-small",
         "static-multilingual",
         "static-embedding-japanese",
+        "static-embedding-japanese-1024",
         "ruri-v3-30m",
     ]
 

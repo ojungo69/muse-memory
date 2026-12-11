@@ -105,16 +105,34 @@ def cmd_search(args, cfg: config.AppConfig) -> None:
             _die(f"Invalid --since date (expected YYYY-MM-DD): {since_val}", 2)
     try:
         conn = db.open_db(db_path)
+        db.defer_checkpoints(conn)
         try:
             if not args.no_stale_check:
+                stale, notice = False, None
                 with db.read_snapshot(conn):
                     db.require_current_schema(conn, spec=cfg.model_spec, check_model=not args.fts_only)
                     try:
                         st = db.inspect_staleness(conn, cfg=cfg, db_path=db_path)
-                        if notice := db.format_staleness_notice(st):
+                        stale = bool(st["stale_files"] or st["deleted_files"])
+                        notice = db.format_staleness_notice(st)
+                    except OSError as exc:
+                        print(f"warning: could not check index staleness: {exc}", file=sys.stderr)
+                if stale:
+                    if args.no_refresh or args.fts_only:
+                        if notice:
                             print(notice + ("" if args.json else "\n"), file=sys.stderr if args.json else sys.stdout)
-                    except OSError:
-                        pass
+                    else:
+                        # Refresh incrementally under the index lock. Close this connection first and
+                        # reopen after: if a concurrent `index --full` publishes a replacement database
+                        # while this process waits for the lock, a kept-open handle would keep querying
+                        # the old (unlinked) database and miss the fresh rows.
+                        conn.close()
+                        try:
+                            db.index_files(cfg=cfg, verbose=False, refresh_only=True)
+                        except Exception as exc:  # noqa: BLE001 - any refresh failure gets the same actionable diagnostic
+                            _die(f"search auto-refresh error: {exc} (use --no-refresh to search the existing index)", 1)
+                        conn = db.open_db(db_path)
+                        db.defer_checkpoints(conn)
             elif not args.query or not args.query.strip():
                 with db.read_snapshot(conn):
                     db.require_current_schema(conn, spec=cfg.model_spec, check_model=not args.fts_only)
@@ -471,6 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_srch.add_argument("--path", default=None, metavar="SUBSTR", help="Only return chunks whose relative path contains SUBSTR")
     p_srch.add_argument("--explain", action="store_true", help="Include per-result lexical/vector/RRF score breakdown")
     p_srch.add_argument("--no-stale-check", action="store_true", help="Skip corpus file stat() staleness check before searching")
+    p_srch.add_argument("--no-refresh", action="store_true", help="Warn about a stale index instead of refreshing it before searching")
     p_srch.add_argument("--json", action="store_true", help="Output search results as JSON")
     p_srch.set_defaults(func=cmd_search)
 
