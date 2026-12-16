@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "muse-memory"
-version = "0.2.1"
+version = "0.3.0"
 description = "Read-only offline multilingual SQLite hybrid search (dual FTS5 + local ONNX embeddings) and freshness lint for Markdown memory corpora."
 readme = "README.md"
 license = "MIT"
@@ -59,8 +59,12 @@ mboost = "mboost.cli:main"
 muse-memory = "mboost.cli:main"
 memory-boost = "mboost.cli:main"
 
-[tool.setuptools.packages.find]
-include = ["mboost*"]
+[tool.setuptools]
+packages = ["mboost", "mboost.integrations", "mboost.integrations.muse"]
+package-dir = {"mboost.integrations" = "integrations"}
+
+[tool.setuptools.package-data]
+"mboost.integrations.muse" = ["*.md", "*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -17,13 +17,20 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 DEFAULT_MODEL = "multilingual-e5-small"
 DEFAULT_MAX_CHUNK_CHARS = 1200
 MAX_CHUNK_CHARS = DEFAULT_MAX_CHUNK_CHARS
-MAX_EMBED_META_CHARS = 240
+MAX_EMBED_META_CHARS = 320
 MAX_RECOMMENDED_CHUNKS = 50_000
-DEFAULT_EXCLUDED_DIRS = frozenset({"bank", "index", ".mboost", ".git"})
+DEFAULT_EXCLUDED_DIRS = frozenset({"index", ".mboost", ".git"})
+DEFAULT_LINT_EXCLUDED_DIRS = frozenset({"bank"})
+DEFAULT_CONTEXT_BUDGET_CHARS = 6000
+DEFAULT_CONSOLIDATION_LAG_DAYS = 7
+DEFAULT_CONSOLIDATION_MIN_DAILY = 3
+DEFAULT_RECENCY_HALF_LIFE_DAYS = 60.0
+VALID_TIERS = ("evergreen", "bank", "entity", "daily", "other")
+STANDING_CONTEXT_FILES = ("MEMORY.md", "AGENTS.md", "USER.md", "SOUL.md")
 
 _LOCK_GUARD, _THREAD_LOCKS = threading.Lock(), {}
 
@@ -175,9 +182,14 @@ class AppConfig:
     data_dir: Path
     model_cache: Path
     excluded_dirs: frozenset[str] = DEFAULT_EXCLUDED_DIRS
+    lint_excluded_dirs: frozenset[str] = DEFAULT_LINT_EXCLUDED_DIRS
     max_chunk_chars: int = DEFAULT_MAX_CHUNK_CHARS
     model_key: str = DEFAULT_MODEL
     local_threads: int = field(default_factory=_default_threads)
+    context_budget_chars: int = DEFAULT_CONTEXT_BUDGET_CHARS
+    consolidation_lag_days: int = DEFAULT_CONSOLIDATION_LAG_DAYS
+    consolidation_min_daily: int = DEFAULT_CONSOLIDATION_MIN_DAILY
+    recency_half_life_days: float = DEFAULT_RECENCY_HALF_LIFE_DAYS
 
     @property
     def db_path(self) -> Path:
@@ -207,6 +219,10 @@ def _is_pos_int(val: object) -> bool:
     return isinstance(val, int) and not isinstance(val, bool) and val >= 1
 
 
+def _is_pos_num(val: object) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and float(val) > 0.0
+
+
 def load_config(
     *,
     config_file: str | Path | None = None,
@@ -216,9 +232,13 @@ def load_config(
     data_dir: str | Path | None = None,
     model_cache: str | Path | None = None,
     excluded_dirs: Sequence[str] | set[str] | frozenset[str] | None = None,
+    lint_excluded_dirs: Sequence[str] | set[str] | frozenset[str] | None = None,
     max_chunk_chars: int | None = None,
     model: str | None = None,
     threads: int | None = None,
+    context_budget_chars: int | None = None,
+    consolidation_lag_days: int | None = None,
+    recency_half_life_days: float | None = None,
     cwd: Path | None = None,
 ) -> AppConfig:
     """Resolve configuration with precedence: CLI args > MBOOST_* env vars > mboost.toml > defaults."""
@@ -245,6 +265,7 @@ def load_config(
     corpus_cfg = toml_data.get("corpus") if isinstance(toml_data.get("corpus"), dict) else {}
     storage_cfg = toml_data.get("storage") if isinstance(toml_data.get("storage"), dict) else {}
     search_cfg = toml_data.get("search") if isinstance(toml_data.get("search"), dict) else {}
+    lint_cfg = toml_data.get("lint") if isinstance(toml_data.get("lint"), dict) else {}
 
     # 2. Resolve corpus root
     explicit_root = False
@@ -313,6 +334,15 @@ def load_config(
     if excluded_dirs:
         excl.update(str(x).strip() for x in excluded_dirs if str(x).strip())
 
+    lint_excl: set[str] = set(DEFAULT_LINT_EXCLUDED_DIRS)
+    if isinstance(lint_cfg.get("exclude_dirs"), list):
+        lint_excl = {str(x).strip() for x in lint_cfg["exclude_dirs"] if str(x).strip()}
+    if "MBOOST_LINT_EXCLUDE_DIRS" in os.environ:
+        raw_le = os.environ["MBOOST_LINT_EXCLUDE_DIRS"]
+        lint_excl = {x.strip() for x in raw_le.split(",") if x.strip()}
+    if lint_excluded_dirs is not None:
+        lint_excl = {str(x).strip() for x in lint_excluded_dirs if str(x).strip()}
+
     # 6. Chunking & search settings
     resolved_max_chars = DEFAULT_MAX_CHUNK_CHARS
     if _is_pos_int(corpus_cfg.get("max_chunk_chars")):
@@ -339,6 +369,36 @@ def load_config(
     if _is_pos_int(threads):
         resolved_threads = int(threads)  # type: ignore[arg-type]
 
+    resolved_budget = DEFAULT_CONTEXT_BUDGET_CHARS
+    if _is_pos_int(lint_cfg.get("context_budget_chars")):
+        resolved_budget = int(lint_cfg["context_budget_chars"])
+    if raw_cb := (os.environ.get("MBOOST_CONTEXT_BUDGET_CHARS") or "").strip():
+        if raw_cb.isdigit() and int(raw_cb) >= 1:
+            resolved_budget = int(raw_cb)
+    if _is_pos_int(context_budget_chars):
+        resolved_budget = int(context_budget_chars)  # type: ignore[arg-type]
+
+    resolved_lag = DEFAULT_CONSOLIDATION_LAG_DAYS
+    if _is_pos_int(lint_cfg.get("consolidation_lag_days")):
+        resolved_lag = int(lint_cfg["consolidation_lag_days"])
+    if raw_lag := (os.environ.get("MBOOST_CONSOLIDATION_LAG_DAYS") or "").strip():
+        if raw_lag.isdigit() and int(raw_lag) >= 1:
+            resolved_lag = int(raw_lag)
+    if _is_pos_int(consolidation_lag_days):
+        resolved_lag = int(consolidation_lag_days)  # type: ignore[arg-type]
+
+    resolved_hl = DEFAULT_RECENCY_HALF_LIFE_DAYS
+    if _is_pos_num(search_cfg.get("recency_half_life_days")):
+        resolved_hl = float(search_cfg["recency_half_life_days"])
+    if raw_hl := (os.environ.get("MBOOST_RECENCY_HALF_LIFE_DAYS") or "").strip():
+        try:
+            if float(raw_hl) > 0.0:
+                resolved_hl = float(raw_hl)
+        except ValueError:
+            pass
+    if _is_pos_num(recency_half_life_days):
+        resolved_hl = float(recency_half_life_days)  # type: ignore[arg-type]
+
     return AppConfig(
         root=resolved_root,
         memory_dir=resolved_mem_dir,
@@ -346,9 +406,13 @@ def load_config(
         data_dir=resolved_data_dir,
         model_cache=resolved_cache,
         excluded_dirs=frozenset(excl),
+        lint_excluded_dirs=frozenset(lint_excl),
         max_chunk_chars=resolved_max_chars,
         model_key=resolved_spec.key,
         local_threads=resolved_threads,
+        context_budget_chars=resolved_budget,
+        consolidation_lag_days=resolved_lag,
+        recency_half_life_days=resolved_hl,
     )
 
 

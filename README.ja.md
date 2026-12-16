@@ -26,13 +26,15 @@ mboost models --root examples/corpus
 #    （初回実行時のみ、既定の約 129 MiB MIT ONNX モデルを stderr に 1 行通知しつつ原子的ダウンロード）
 mboost index --root examples/corpus
 
-# 4. 多言語ハイブリッド検索・英語短語・アクセント付き欧州語・日韓混在・--explain・事前フィルタ
+# 4. 多言語ハイブリッド検索・層/期間フィルタ・フロントマター別名検索・--explain・2段階 `get`
 mboost search "Go CI pipeline" --root examples/corpus
 mboost search "cafe munchen" --fts-only --root examples/corpus
 mboost search "北風クラウド 構成" --root examples/corpus
 mboost search "AI회의" --fts-only --root examples/corpus
+mboost search "アレックス" --tier entity --fts-only --root examples/corpus
 mboost search "Aurora release checklist" --explain --no-stale-check --root examples/corpus
-mboost search "Project Beacon" --since 2026-11-20 --path people/ --root examples/corpus
+mboost search "Project Beacon" --since 2026-11-20 --until 2026-12-31 --path people/ --max-per-file 2 --root examples/corpus
+mboost get "memory/people/alex-rivera.md#L7-L13" --section --root examples/corpus
 
 # 5. 読み取り専用の鮮度リント（既定は規約ベース・--today で基準日を固定可能）
 mboost lint --root examples/corpus
@@ -44,8 +46,11 @@ mboost lint --heuristics --root examples/corpus
 mboost lint-ack add memory/2026-11-25.md:5 --reason "Handled offline" --until 2026-12-31 --root examples/corpus
 mboost lint-ack list --root examples/corpus
 
-# 7. コーパス・索引鮮度・デュアル FTS5 整合性・モデルキャッシュ・ack 状態を検査
+# 7. コーパス・索引鮮度・デュアル FTS5 整合性・モデルキャッシュ・ack・Muse 健全性を検査
 mboost status --check-fts --json --root examples/corpus
+
+# 8. 任意: ゼロ追加依存の stdio MCP サーバーを起動（プロセス内で ONNX セッションを再利用）
+mboost mcp --root examples/corpus
 ```
 
 > コンソールスクリプトとして短縮コマンド `mboost` とエイリアス `muse-memory` の両方が入ります。インストールせずリポジトリ直下から `python memory_boost.py ...` で直接実行することも可能です。
@@ -63,7 +68,9 @@ your-workspace/
 │   ├── 2026-11-25.md         # YYYY-MM-DD.md 形式の日次ログ（日付自動抽出）
 │   ├── 2026-11-29.md
 │   ├── 2026-12-02.md
-│   ├── people/               # 任意のネストされたトピック・人物メモ
+│   ├── bank/                 # 任意の Muse 統合バンク（world.md, experience.md, opinions.md）
+│   │   └── world.md          # 検索では既定対象、`lint` では二重通知防止のため既定除外
+│   ├── people/               # 任意のネストされたトピック・人物メモ（フロントマターの別名/要約を索引化）
 │   │   └── alex-rivera.md
 │   └── ...                   # 任意の階層下の *.md
 ├── mboost.toml               # 任意の設定ファイル（mboost.toml.example 参照）
@@ -85,12 +92,16 @@ your-workspace/
 | コーパスルート | `--root DIR` | `MBOOST_ROOT` | `[corpus] root` | カレントディレクトリ（`.`） |
 | メモリディレクトリ | `--memory-dir DIR` | `MBOOST_MEMORY_DIR` | `[corpus] memory_dir` | `<root>/memory`（フラット配置時は `<root>`） |
 | トップ要約ファイル | `--memory-file FILE` | `MBOOST_MEMORY_FILE` | `[corpus] memory_file` | `<root>/MEMORY.md`（存在時のみ。`""` で無効化） |
-| 除外ディレクトリ | `--exclude DIR` | `MBOOST_EXCLUDE_DIRS` | `[corpus] exclude_dirs` | `["bank", "index", ".mboost", ".git"]`（統合） |
+| 除外ディレクトリ（検索） | `--exclude DIR` | `MBOOST_EXCLUDE_DIRS` | `[corpus] exclude_dirs` | `["index", ".mboost", ".git"]`（統合） |
+| 除外ディレクトリ（lint） | `--include-bank` | `MBOOST_LINT_EXCLUDE_DIRS` | `[lint] exclude_dirs` | `["bank"]` |
+| コンテキスト予算 | — | `MBOOST_CONTEXT_BUDGET_CHARS` | `[lint] context_budget_chars` | `6000` |
+| 未統合遅延閾値 | — | `MBOOST_CONSOLIDATION_LAG_DAYS` | `[lint] consolidation_lag_days` | `7` |
 | 最大チャンク文字数 | — | `MBOOST_MAX_CHUNK_CHARS` | `[corpus] max_chunk_chars` | `1200` |
 | ツールデータ領域 | `--data-dir DIR` | `MBOOST_DATA_DIR` | `[storage] data_dir` | `<root>/.mboost` |
 | モデルキャッシュ | — | `MBOOST_MODEL_CACHE` | `[storage] model_cache` | `<data_dir>/model-cache` |
 | 埋め込みモデル | `--model KEY` | `MBOOST_MODEL` | `[search] model` | `"multilingual-e5-small"` |
 | ONNX スレッド数 | — | `MBOOST_LOCAL_THREADS` | `[search] local_threads` | `min(2, cpu_count)` |
+| 鮮度減衰半減期 | `--no-recency` | `MBOOST_RECENCY_HALF_LIFE_DAYS` | `[search] recency_half_life_days` | `60` |
 
 テンプレートは [`mboost.toml.example`](mboost.toml.example) を参照してください。共通設定フラグ（`--root`, `--config`, `--model` 等）はサブコマンドの前後どちらにも指定できます。
 
@@ -116,7 +127,7 @@ your-workspace/
 
 ## ハイブリッド検索の仕組み
 
-### 1. デュアル外部コンテンツ FTS5 ＋ スクリプト対応ルーティング（スキーマ v4）
+### 1. デュアル外部コンテンツ FTS5 ＋ スクリプト対応ルーティング（スキーマ v5）
 
 単一トークナイザの FTS5 では日本語・中国語と欧米語を両立できません。`muse-memory` は単一の `chunks` テーブルを参照する **2 つの外部コンテンツ FTS5 仮想テーブル**を本文重複ゼロで併用します。
 
@@ -134,7 +145,11 @@ your-workspace/
   - 正確なキーワード一致を上位に保ちつつ、弱い偶発的語彙一致が言い換えベクトル一致を押し出す現象を防ぎます。
 - **スコア内訳表示（`--explain`）**: `mboost search "..." --explain`（または `--explain --json`）で、各結果の `rrf`・`fts`・`vec`・`fts_weight`・`fts_bm25`・`fts_short_idf`（1〜2 文字語 IDF および FTS5 未ヒット時の正規化フォールバック IDF を含む）・`fts_rank`・`vec_sim`・`vec_rank` を確認できます。
 - **自動リフレッシュ検索**: `mboost search` は `files` テーブルの軽量チェックで鮮度を確認し、索引が古ければ検索前に変更ファイルをロックの下で差分更新します。古い索引から黙って答えることはありません。従来の警告のみの動作は `--no-refresh`、鮮度チェック自体の省略は `--no-stale-check` で指定できます。
-- **メタデータ前置・事前フィルタ・クエリキャッシュ**: `[相対パス | H1 > H2 | YYYY-MM-DD]` を FTS の `meta` 列と埋め込み入力へ付与しつつ `chunks.text` は生本文のまま保持します。`--since` / `--path` は FTS5 および事前確保 NumPy 行列内積の前に適用され、計算済みクエリベクトルは `embed_cache` に保存されます（同一モデルでの `index --full` 再構築時も引き継ぎ）。
+- **Muse 記憶層・フロントマター別名索引・穏やかな鮮度減衰**: 各チャンクを記憶層（`evergreen`, `bank`, `entity`, `daily`, `other`）へ自動分類し、正確な `end_line` と `citation`（`path#Lstart-Lend`）を付与します。YAML フロントマター（`summary` / `aliases` / `tags` / `role`）は本文スニペットから分離しつつ検索用 `meta` へ注入します。キュレーション層には穏やかな優先係数（`--no-tier-boost` で無効化）、`daily` 層には穏やかな時間減衰（`--no-recency` で無効化）を適用し、`--since` / `--until` / `--path` / `--tier` / `--max-per-file` で絞り込み・多様化できます。
+- **2段階引用読み出し（`mboost get`）**: 検索結果の `citation` に対し `mboost get "path#Lstart-Lend" --section`（または `--context N` / `--heading "..."`）で前後の文脈・見出しセクション全文を安全に読み出せます（パストラバーサル・脱出シンボリックリンク・除外ディレクトリ・非 Markdown を厳格拒否）。
+- **Muse 健全性チェック（`status` / `lint`）**: 常時注入コンテキストファイル（`MEMORY.md`, `AGENTS.md`, `USER.md`, `SOUL.md`）の文字数予算超過リスクと、日次ログに対する `MEMORY.md` / `bank/` の未統合遅延を読み取り専用で監視します。
+- **ゼロ追加依存の stdio MCP サーバー（`mboost mcp`）と Muse 連携テンプレート**: 標準ライブラリのみの JSON-RPC 2.0 で読み取り専用ツール（`memory_search`, `memory_get`, `memory_lint`, `memory_status`）を公開し、プロセス内 ONNX セッションを再利用します。Muse 用テンプレートは `integrations/muse/`（`SKILL.md`, `AGENTS.snippet.md`, `mcp-config.example.json`）に同梱しています。
+- **クエリキャッシュ**: 計算済みクエリベクトルは `embed_cache` に保存されます（同一モデルでの `index --full` 再構築時も引き継ぎ）。
 
 ---
 
@@ -227,7 +242,7 @@ WantedBy=timers.target
 
 ## 既知の制限とアップグレード（Limitations & Upgrading）
 
-- **スキーマ v2/v3 からの移行・モデル切替**: `mboost index` はスキーマバージョン（v2/v3 → v4）・プーリング情報欠落・モデル／次元／プーリング設定の差異を自動検知し、原子的ステージ再構築を実行します。再構築前に `mboost search` を実行した場合は明確な再構築案内メッセージを表示します。`embed_cache` はスキーマ v2（mean プーリング）およびプーリング記録済み v3 索引から自動移行され、プーリング未記録の v3 キャッシュ（元のプーリングを証明できないもの）は安全のため無効化・再計算されます。
+- **スキーマ v2/v3/v4 からの移行・モデル切替**: `mboost index` はスキーマバージョン（v2/v3/v4 → v5）・プーリング情報欠落・モデル／次元／プーリング設定の差異を自動検知し、原子的ステージ再構築を実行します。再構築前に `mboost search` を実行した場合は明確な再構築案内メッセージを表示します。`embed_cache` はスキーマ v2（mean プーリング）およびプーリング記録済み v3 索引から自動移行され、プーリング未記録の v3 キャッシュ（元のプーリングを証明できないもの）は安全のため無効化・再計算されます。
 - **チャンク長（`max_chunk_chars`）の目安**: 既定は `1200` 文字です。日本語・中国語など密度の高いテキストを 512 トークン上限の Transformer モデル（`multilingual-e5-small`, `ruri-v3-30m`）で索引化する場合は、`mboost.toml` で `max_chunk_chars = 900`〜`1000` とすると末尾トークン切り捨てを防げます。
 - **`--heuristics` の言語範囲**: 既定の `mboost lint`（`mode=conventions`、`⏳ OPEN` / `✅ DONE`）は言語非依存です。オプトインの `--heuristics` は英語・日本語の未完了・完了・陳腐化表現に対応しています。
 - **単一ユーザー・ローカル UTF-8 POSIX 環境対象**: ローカルファイルシステム上の通常パスを前提としています（ネットワークパスや特殊な SQLite URI/VFS 指定は対象外）。

@@ -1,5 +1,7 @@
 ---
 summary: "Staff technical writer collaborating on Project Beacon and release docs"
+aliases: ["Alex", "アレックス"]
+tags: [docs, beacon]
 ---
 
 # Alex Rivera

@@ -33,8 +33,13 @@ def test_default_layout_and_zero_env_mutation(tmp_path, monkeypatch):
     assert cfg.lint_ack_file == root / ".mboost" / "lint-ack.json"
     assert cfg.model_key == "multilingual-e5-small"
     assert cfg.model_spec.dim == 384
-    assert config.SCHEMA_VERSION == 4
-    assert {"bank", "index", ".mboost", ".git"} <= cfg.excluded_dirs
+    assert config.SCHEMA_VERSION == 5
+    assert {"index", ".mboost", ".git"} <= cfg.excluded_dirs
+    assert "bank" not in cfg.excluded_dirs
+    assert "bank" in cfg.lint_excluded_dirs
+    assert cfg.context_budget_chars == config.DEFAULT_CONTEXT_BUDGET_CHARS
+    assert cfg.consolidation_lag_days == config.DEFAULT_CONSOLIDATION_LAG_DAYS
+    assert cfg.recency_half_life_days == config.DEFAULT_RECENCY_HALF_LIFE_DAYS
     assert [chunking.rel_display(p, root=cfg.root) for p in chunking.target_files(cfg)] == [
         "MEMORY.md",
         "memory/2026-11-25.md",
@@ -73,7 +78,7 @@ def test_precedence_cli_over_env_over_toml_over_defaults(tmp_path, monkeypatch):
     assert cfg_toml.max_chunk_chars == 900
     assert cfg_toml.model_key == "ruri-v3-30m"
     assert cfg_toml.local_threads == 3
-    assert {"bank", "index", ".mboost", ".git", "archive"} <= cfg_toml.excluded_dirs
+    assert {"index", ".mboost", ".git", "archive"} <= cfg_toml.excluded_dirs
 
     # 2. MBOOST_* env vars override TOML
     monkeypatch.setenv("MBOOST_MEMORY_DIR", str(root / "notes_env"))
@@ -148,16 +153,18 @@ def test_flat_root_layout_and_zero_config_non_flat(tmp_path, monkeypatch):
     flat.mkdir()
     (flat / "MEMORY.md").write_text("# Summary\n", encoding="utf-8")
     (flat / "roadmap.md").write_text("# Roadmap\n", encoding="utf-8")
+    (flat / "index").mkdir()
+    (flat / "index" / "skip.md").write_text("ignored", encoding="utf-8")
     (flat / "bank").mkdir()
-    (flat / "bank" / "skip.md").write_text("ignored", encoding="utf-8")
+    (flat / "bank" / "world.md").write_text("# World\nsearchable bank\n", encoding="utf-8")
     (flat / ".mboost").mkdir()
     (flat / ".mboost" / "lint-report.md").write_text("ignored", encoding="utf-8")
 
     cfg_flat = config.load_config(root=flat, cwd=work)
     assert cfg_flat.memory_dir == flat
     rels = [chunking.rel_display(p, root=cfg_flat.root) for p in chunking.target_files(cfg_flat)]
-    # MEMORY.md is NOT duplicated and .mboost/ + bank/ are skipped
-    assert rels == ["MEMORY.md", "roadmap.md"]
+    # MEMORY.md is NOT duplicated, .mboost/ + index/ are skipped, and bank/ IS indexed by default
+    assert rels == ["MEMORY.md", "bank/world.md", "roadmap.md"]
 
 
 def test_static_japanese_1024_shares_cache_dir(tmp_path):
@@ -286,5 +293,32 @@ def test_toml_bool_values_ignored_and_excludes_merged(tmp_path, monkeypatch):
     cfg = config.load_config(cwd=root, excluded_dirs=["scratch"])
     assert cfg.max_chunk_chars == config.DEFAULT_MAX_CHUNK_CHARS
     assert 1 <= cfg.local_threads <= 2
-    assert {"bank", "index", ".mboost", ".git", "old", "temp", "scratch"} <= cfg.excluded_dirs
+    assert {"index", ".mboost", ".git", "old", "temp", "scratch"} <= cfg.excluded_dirs
+
+
+def test_lint_and_recency_config_precedence(tmp_path, monkeypatch):
+    for key in list(os.environ):
+        if key.startswith("MBOOST_"):
+            monkeypatch.delenv(key, raising=False)
+    root = tmp_path.resolve()
+    (root / "mboost.toml").write_text(
+        "[search]\nrecency_half_life_days = 90\n"
+        "[lint]\nexclude_dirs = [\"bank\", \"archive\"]\ncontext_budget_chars = 8000\nconsolidation_lag_days = 10\n",
+        encoding="utf-8",
+    )
+    c_toml = config.load_config(cwd=root)
+    assert c_toml.recency_half_life_days == 90.0
+    assert c_toml.lint_excluded_dirs == frozenset({"bank", "archive"})
+    assert c_toml.context_budget_chars == 8000
+    assert c_toml.consolidation_lag_days == 10
+
+    monkeypatch.setenv("MBOOST_RECENCY_HALF_LIFE_DAYS", "30")
+    monkeypatch.setenv("MBOOST_LINT_EXCLUDE_DIRS", "drafts")
+    monkeypatch.setenv("MBOOST_CONTEXT_BUDGET_CHARS", "5000")
+    monkeypatch.setenv("MBOOST_CONSOLIDATION_LAG_DAYS", "5")
+    c_env = config.load_config(cwd=root)
+    assert c_env.recency_half_life_days == 30.0
+    assert c_env.lint_excluded_dirs == frozenset({"drafts"})
+    assert c_env.context_budget_chars == 5000
+    assert c_env.consolidation_lag_days == 5
 

@@ -280,3 +280,68 @@ def test_lint_today_date_min_and_30d_stale_boundary(tmp_path):
     d_30 = lint.collect_lint(today=datetime.date(1, 1, 31), files=[f], root=root, heuristics=True)
     assert len(d_30["stale"]) == 1
 
+
+def test_lint_bank_exclusion_and_muse_health_diagnostics(tmp_path):
+    from mboost import config
+
+    root = tmp_path / "vault"
+    (root / "memory" / "bank").mkdir(parents=True)
+    (root / "MEMORY.md").write_text(
+        "# Memory\n"
+        "- Updated 2026-11-01\n"
+        "- ⏳ OPEN (due: 2026-12-01) Root task\n"
+        + ("x" * 6200)
+        + "\n",
+        encoding="utf-8",
+    )
+    (root / "AGENTS.md").write_text("# Agents\n" + ("y" * 5200) + "\n", encoding="utf-8")
+    (root / "memory" / "bank" / "world.md").write_text(
+        "# World\n- ⏳ OPEN (due: 2026-11-10) Duplicate bank open item\n",
+        encoding="utf-8",
+    )
+    for d in ("2026-11-20", "2026-11-25", "2026-12-01"):
+        (root / "memory" / f"{d}.md").write_text(f"# {d}\n- Daily note.\n", encoding="utf-8")
+
+    cfg = config.load_config(root=root, cwd=tmp_path)
+    today = datetime.date(2026, 12, 8)
+
+    # Default lint excludes memory/bank/ to avoid duplicate alerts
+    d_def = lint.collect_lint(cfg=cfg, today=today)
+    assert len(d_def["candidates"]) == 1
+    assert d_def["candidates"][0]["path"] == "MEMORY.md"
+
+    # include_bank=True includes memory/bank/
+    d_inc = lint.collect_lint(cfg=cfg, today=today, include_bank=True)
+    assert {c["path"] for c in d_inc["candidates"]} == {"MEMORY.md", "memory/bank/world.md"}
+
+    # Health diagnostics catch over_budget MEMORY.md, warn AGENTS.md, and consolidation lag
+    health = d_def["health"]
+    by_path = {row["path"]: row for row in health["context_files"]}
+    assert by_path["MEMORY.md"]["status"] == "over_budget"
+    assert by_path["AGENTS.md"]["status"] == "warn"
+    assert health["consolidation"]["status"] == "lagging"
+    assert health["consolidation"]["lagging"] is True
+    assert health["consolidation"]["daily_since_curated"] == 3
+    assert health["consolidation"]["lag_days"] == 37
+    assert any("context-budget: MEMORY.md" in w for w in health["warnings"])
+    assert any("consolidation-lag:" in w for w in health["warnings"])
+
+    md = lint.render_lint_report(d_def)
+    assert "## Health Warnings" in md
+    j_full = json.loads(lint.render_lint_json(d_def))
+    assert "health" in j_full
+    j_act = json.loads(lint.render_lint_json(d_def, only_action=True))
+    assert "health" not in j_act
+
+    # Exact integer 85% threshold (5 of 6 chars = 83.3% must be ok) and missing curated baseline reported
+    root2 = tmp_path / "vault_no_base"
+    (root2 / "memory").mkdir(parents=True)
+    (root2 / "AGENTS.md").write_text("12345", encoding="utf-8")
+    for d in ("2026-12-01", "2026-12-02", "2026-12-03"):
+        (root2 / "memory" / f"{d}.md").write_text(f"# {d}\n- note\n", encoding="utf-8")
+    cfg2 = config.load_config(root=root2, context_budget_chars=6, cwd=tmp_path)
+    h2 = lint.collect_health(cfg2, today=datetime.date(2026, 12, 10))
+    assert h2["context_files"][0]["status"] == "ok"
+    assert h2["consolidation"]["status"] == "no_curated_baseline"
+    assert any("no MEMORY.md/bank baseline" in w for w in h2["warnings"])
+

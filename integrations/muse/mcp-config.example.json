@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "muse-memory": {
+      "command": "mboost",
+      "args": [
+        "mcp",
+        "--root",
+        "/path/to/your-muse-workspace"
+      ],
+      "env": {
+        "MBOOST_MODEL": "multilingual-e5-small"
+      }
+    }
+  }
+}
