@@ -310,8 +310,16 @@ def test_lint_bank_exclusion_and_muse_health_diagnostics(tmp_path):
     assert len(d_def["candidates"]) == 1
     assert d_def["candidates"][0]["path"] == "MEMORY.md"
 
-    # include_bank=True includes memory/bank/
-    d_inc = lint.collect_lint(cfg=cfg, today=today, include_bank=True)
+    # include_bank=True includes memory/bank/ while preserving other lint_excluded_dirs
+    (root / "memory" / "archive").mkdir(parents=True, exist_ok=True)
+    (root / "memory" / "archive" / "old.md").write_text(
+        "# Old\n- ⏳ OPEN (due: 2026-11-01) Archived item\n",
+        encoding="utf-8",
+    )
+    cfg_excl = config.load_config(root=root, lint_excluded_dirs=["bank", "archive"], cwd=tmp_path)
+    d_excl_def = lint.collect_lint(cfg=cfg_excl, today=today)
+    assert {c["path"] for c in d_excl_def["candidates"]} == {"MEMORY.md"}
+    d_inc = lint.collect_lint(cfg=cfg_excl, today=today, include_bank=True)
     assert {c["path"] for c in d_inc["candidates"]} == {"MEMORY.md", "memory/bank/world.md"}
 
     # Health diagnostics catch over_budget MEMORY.md, warn AGENTS.md, and consolidation lag

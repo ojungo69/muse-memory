@@ -62,15 +62,16 @@ def is_completed_line(line: str, *, after_pos: int = 0) -> bool:
     )
 
 
-def _is_lint_excluded(path: Path, cfg: config.AppConfig) -> bool:
-    if not cfg.lint_excluded_dirs or cfg.memory_dir is None:
+def _is_lint_excluded(path: Path, cfg: config.AppConfig, *, include_bank: bool = False) -> bool:
+    excluded = cfg.lint_excluded_dirs - {"bank"} if include_bank else cfg.lint_excluded_dirs
+    if not excluded or cfg.memory_dir is None:
         return False
     md_real = Path(os.path.realpath(cfg.memory_dir))
     p_real = Path(os.path.realpath(path))
     if not p_real.is_relative_to(md_real):
         return False
     rel_parts = p_real.relative_to(md_real).parts
-    return len(rel_parts) >= 2 and rel_parts[0] in cfg.lint_excluded_dirs
+    return len(rel_parts) >= 2 and rel_parts[0] in excluded
 
 
 def _latest_curated_date(path: Path, *, ref_today: datetime.date) -> datetime.date | None:
@@ -299,8 +300,8 @@ def collect_lint(
     app_cfg = config.load_config() if (cfg is None and files is None) else cfg
     display_root = root if root is not None else (app_cfg.root if app_cfg is not None else None)
     all_files = list(chunking.target_files(app_cfg) if files is None else files)
-    if files is None and app_cfg is not None and not include_bank:
-        file_list = [p for p in all_files if not _is_lint_excluded(p, app_cfg)]
+    if files is None and app_cfg is not None:
+        file_list = [p for p in all_files if not _is_lint_excluded(p, app_cfg, include_bank=include_bank)]
     else:
         file_list = all_files
     today = datetime.date.today() if today is None else today
