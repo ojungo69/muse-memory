@@ -345,3 +345,20 @@ def test_lint_bank_exclusion_and_muse_health_diagnostics(tmp_path):
     assert h2["consolidation"]["status"] == "no_curated_baseline"
     assert any("no MEMORY.md/bank baseline" in w for w in h2["warnings"])
 
+    # Frontmatter `updated` overrides older `date` for curated freshness; custom memory_dir bank counts as curated
+    root3 = tmp_path / "vault_updated"
+    (root3 / "notes" / "bank").mkdir(parents=True)
+    (root3 / "MEMORY.md").write_text(
+        "---\ndate: 2026-01-01\nupdated: 2026-12-16\n---\n# Long-Term\nConsolidated.\n",
+        encoding="utf-8",
+    )
+    (root3 / "notes" / "bank" / "world.md").write_text("# World\nStable fact.\n", encoding="utf-8")
+    for d in ("2026-12-10", "2026-12-12", "2026-12-15"):
+        (root3 / "notes" / f"{d}.md").write_text(f"# {d}\n- Log\n", encoding="utf-8")
+    cfg3 = config.load_config(root=root3, memory_dir=root3 / "notes", cwd=tmp_path)
+    h3 = lint.collect_health(cfg3, today=datetime.date(2026, 12, 16))
+    assert h3["consolidation"]["curated_files"] == 2
+    assert h3["consolidation"]["latest_curated_date"] == "2026-12-16"
+    assert h3["consolidation"]["status"] == "ok"
+    assert h3["consolidation"]["lagging"] is False
+

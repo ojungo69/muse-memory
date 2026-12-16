@@ -226,12 +226,14 @@ def get_memory(
     fm_meta = chunking.extract_frontmatter_meta(lines[:fm_end]) if fm_end else {}
     headings = _scan_headings(lines, fm_end)
 
+    real_root = Path(os.path.realpath(app_cfg.root))
     memory_file_rel = (
-        chunking.rel_display(Path(os.path.realpath(app_cfg.memory_file)), root=Path(os.path.realpath(app_cfg.root)))
+        chunking.rel_display(Path(os.path.realpath(app_cfg.memory_file)), root=real_root)
         if app_cfg.memory_file is not None and app_cfg.memory_file.exists()
         else None
     )
-    tier = chunking.classify_tier(rel, memory_file_rel=memory_file_rel)
+    mem_dir_rel = chunking.memory_dir_rel(app_cfg, root=real_root)
+    tier = chunking.classify_tier(rel, memory_file_rel=memory_file_rel, memory_dir_rel=mem_dir_rel)
 
     if total_lines == 0:
         if eff_start is not None:

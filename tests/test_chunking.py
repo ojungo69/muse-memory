@@ -252,3 +252,19 @@ def test_tier_classification_citations_frontmatter_separation_and_end_lines(tmp_
     rels_c = [chunking.rel_display(p, root=cfg_c.root) for p in chunking.target_files(cfg_c)]
     assert rels_c == ["memory/ok.md"]
 
+    # Custom memory_dir normalizes bank/entity/daily tiers relative to configured directory
+    custom_vault = tmp_path / "custom_memdir"
+    (custom_vault / "notes" / "bank").mkdir(parents=True)
+    (custom_vault / "notes" / "people").mkdir(parents=True)
+    cfg_m = config.load_config(root=custom_vault, memory_dir=custom_vault / "notes", cwd=tmp_path)
+    md_rel = chunking.memory_dir_rel(cfg_m)
+    assert md_rel == "notes"
+    assert chunking.classify_tier("notes/bank/world.md", memory_dir_rel=md_rel) == "bank"
+    assert chunking.classify_tier("notes/people/alex.md", memory_dir_rel=md_rel) == "entity"
+    assert chunking.classify_tier("notes/2026-12-01.md", memory_dir_rel=md_rel) == "daily"
+
+    # Frontmatter date precedence: search prefers `date`, freshness prefers `updated`
+    fm_lines = ["---", "date: 2026-01-01", "updated: 2026-12-16", "---", "# Note"]
+    assert chunking.extract_frontmatter_date(fm_lines) == "2026-01-01"
+    assert chunking.extract_frontmatter_date(fm_lines, prefer_updated=True) == "2026-12-16"
+

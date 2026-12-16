@@ -461,6 +461,7 @@ def index_files(
                 if (app_cfg is not None and app_cfg.memory_file is not None)
                 else None
             )
+            mem_dir_rel = chunking.memory_dir_rel(app_cfg, root=display_root)
             known = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT path, mtime, size FROM files")}
             known_tiers: dict[str, set[str]] = {}
             if not full:
@@ -473,7 +474,7 @@ def index_files(
                 except FileNotFoundError:
                     continue
                 current_paths.add(rp)
-                exp_tier = chunking.classify_tier(rp, memory_file_rel=memory_file_rel)
+                exp_tier = chunking.classify_tier(rp, memory_file_rel=memory_file_rel, memory_dir_rel=mem_dir_rel)
                 tier_drifted = (rp in known_tiers) and (known_tiers[rp] != {exp_tier})
                 if full or known.get(rp) != (st.st_mtime, st.st_size) or tier_drifted:
                     todo.append((p, rp, st))
@@ -490,7 +491,7 @@ def index_files(
                     gone_paths.append(gone)
             prepared, miss_texts = [], {}
             for p, rp, st in todo:
-                tier = chunking.classify_tier(rp, memory_file_rel=memory_file_rel)
+                tier = chunking.classify_tier(rp, memory_file_rel=memory_file_rel, memory_dir_rel=mem_dir_rel)
                 chs = []
                 for c in chunking.chunk_file(p, max_chunk_chars=chunk_limit):
                     meta = chunking.format_chunk_meta(
@@ -733,6 +734,7 @@ def inspect_staleness(
         if (app_cfg is not None and app_cfg.memory_file is not None)
         else None
     )
+    mem_dir_rel = chunking.memory_dir_rel(app_cfg, root=display_root)
     known = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT path, mtime, size FROM files")}
     known_tiers: dict[str, set[str]] = {}
     for p_row, t_row in conn.execute("SELECT DISTINCT path, tier FROM chunks"):
@@ -745,7 +747,7 @@ def inspect_staleness(
         except FileNotFoundError:
             continue
         cur_paths.add(rp)
-        exp_tier = chunking.classify_tier(rp, memory_file_rel=memory_file_rel)
+        exp_tier = chunking.classify_tier(rp, memory_file_rel=memory_file_rel, memory_dir_rel=mem_dir_rel)
         tier_drifted = (rp in known_tiers) and (known_tiers[rp] != {exp_tier})
         if known.get(rp) != (st.st_mtime, st.st_size) or tier_drifted:
             stale.append(rp)

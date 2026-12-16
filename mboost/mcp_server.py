@@ -4,7 +4,6 @@ from __future__ import annotations
 import contextlib
 import datetime
 import json
-import sqlite3
 import sys
 from typing import Any, TextIO
 
@@ -403,7 +402,7 @@ class MCPServer:
             with contextlib.redirect_stdout(self._err):
                 try:
                     payload = handler(arguments)
-                except (ValueError, FileNotFoundError, IndexError, sqlite3.Error, OSError) as exc:
+                except Exception as exc:
                     return _jsonrpc_result(req_id, _tool_error(f"{name} error: {exc}"))
             return _jsonrpc_result(req_id, _tool_ok(payload))
 
@@ -418,7 +417,7 @@ class MCPServer:
                 continue
             try:
                 msg = json.loads(line, parse_constant=_reject_json_constant)
-            except (json.JSONDecodeError, ValueError) as exc:
+            except ValueError as exc:
                 resp = _jsonrpc_error(None, -32700, f"Parse error: {exc}")
             else:
                 resp = self.handle_message(msg)

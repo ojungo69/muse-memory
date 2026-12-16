@@ -84,7 +84,7 @@ def _latest_curated_date(path: Path, *, ref_today: datetime.date) -> datetime.da
                 candidates.append(d)
         except ValueError:
             pass
-    if fm_end and (fm_date := chunking.extract_frontmatter_date(lines[:fm_end])):
+    if fm_end and (fm_date := chunking.extract_frontmatter_date(lines[:fm_end], prefer_updated=True)):
         try:
             d = datetime.date.fromisoformat(fm_date)
             if d <= ref_today:
@@ -165,12 +165,13 @@ def collect_health(
         if cfg.memory_file is not None and cfg.memory_file.exists()
         else None
     )
+    mem_dir_rel = chunking.memory_dir_rel(cfg)
     daily_dates: list[datetime.date] = []
     curated_dates: list[datetime.date] = []
     curated_count = 0
     for p in all_files:
         rel = chunking.rel_display(p, root=cfg.root)
-        tier = chunking.classify_tier(rel, memory_file_rel=mem_file_rel)
+        tier = chunking.classify_tier(rel, memory_file_rel=mem_file_rel, memory_dir_rel=mem_dir_rel)
         if tier == "daily":
             if pd := chunking.extract_path_date(p):
                 try:

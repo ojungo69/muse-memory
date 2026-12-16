@@ -30,6 +30,11 @@ _FM_TIERS = (
     ("updated", "updated_at", "last_updated", "lastmod", "modified", "modified_at"),
     ("created", "created_at"),
 )
+_FM_FRESHNESS_TIERS = (
+    ("updated", "updated_at", "last_updated", "lastmod", "modified", "modified_at"),
+    ("date",),
+    ("created", "created_at"),
+)
 _FM_KEYS = frozenset(k for tier in _FM_TIERS for k in tier)
 _TASK_HEADING_RES = (
     re.compile(r"^\[(?:\s*|[xX])\]\s+"),
@@ -97,7 +102,25 @@ def extract_chunk_date(
     )
 
 
-def classify_tier(rel_path: str, *, memory_file_rel: str | None = None) -> str:
+def memory_dir_rel(cfg: config.AppConfig | None, *, root: Path | None = None) -> str | None:
+    """Return the configured memory_dir path normalized relative to corpus root ('' when equal to root)."""
+    if cfg is None or cfg.memory_dir is None:
+        return None
+    base = root if root is not None else cfg.root
+    md_real = Path(os.path.realpath(cfg.memory_dir))
+    base_real = Path(os.path.realpath(base))
+    if md_real.is_relative_to(base_real):
+        rel = md_real.relative_to(base_real).as_posix()
+        return "" if rel == "." else rel
+    return rel_display(cfg.memory_dir, root=base)
+
+
+def classify_tier(
+    rel_path: str,
+    *,
+    memory_file_rel: str | None = None,
+    memory_dir_rel: str | None = None,
+) -> str:
     """Classify a corpus-relative POSIX path into a Muse memory tier."""
     norm = rel_path.replace("\\", "/").strip()
     while norm.startswith("./"):
@@ -111,7 +134,15 @@ def classify_tier(rel_path: str, *, memory_file_rel: str | None = None) -> str:
     if norm == "MEMORY.md":
         return "evergreen"
     parts = [p for p in norm.split("/") if p]
-    sub = parts[1:] if (len(parts) >= 2 and parts[0] == "memory") else parts
+    if memory_dir_rel is None:
+        dir_parts = ["memory"]
+    else:
+        md = memory_dir_rel.replace("\\", "/").strip().strip("/")
+        dir_parts = [p for p in md.split("/") if p and p != "."]
+    if dir_parts and len(parts) > len(dir_parts) and parts[: len(dir_parts)] == dir_parts:
+        sub = parts[len(dir_parts) :]
+    else:
+        sub = parts
     if len(sub) >= 2 and sub[0] == "bank":
         return "bank"
     if len(sub) >= 2 and sub[0] in ("people", "groups", "projects"):
@@ -273,7 +304,7 @@ def frontmatter_end_line(lines: Sequence[str]) -> int:
     return _find_frontmatter(lines)[0]
 
 
-def extract_frontmatter_date(lines: Sequence[str]) -> str | None:
+def extract_frontmatter_date(lines: Sequence[str], *, prefer_updated: bool = False) -> str | None:
     fm_end, data = _find_frontmatter(lines)
     if fm_end <= 2 or not data:
         return None
@@ -285,7 +316,8 @@ def extract_frontmatter_date(lines: Sequence[str]) -> str | None:
             found.setdefault(key, []).append(val.date() if isinstance(val, datetime.datetime) else val)
         elif isinstance(val, str):
             found.setdefault(key, []).extend(d for d, _ in parse_dates(val, exclude_slugs=True))
-    return next((max(ds).isoformat() for tier in _FM_TIERS if (ds := [d for k in tier for d in found.get(k, ())])), None)
+    tiers = _FM_FRESHNESS_TIERS if prefer_updated else _FM_TIERS
+    return next((max(ds).isoformat() for tier in tiers if (ds := [d for k in tier for d in found.get(k, ())])), None)
 
 
 def extract_frontmatter_meta(lines: Sequence[str]) -> dict[str, object]:

@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import datetime
 import json
+import math
 import os
 import re
 import sqlite3
@@ -191,9 +192,9 @@ def cmd_search(args, cfg: config.AppConfig) -> None:
                 vs = f"{ex['vec_sim']:.4f}" if ex["vec_sim"] is not None else "-"
                 idf_part = f", idf={ex['fts_short_idf']:.2f}" if ex.get("fts_short_idf") else ""
                 boosts = []
-                if ex.get("tier_boost", 1.0) != 1.0:
+                if not math.isclose(ex.get("tier_boost", 1.0), 1.0, rel_tol=1e-9, abs_tol=1e-9):
                     boosts.append(f"tier={ex['tier_boost']:.2f}x")
-                if ex.get("recency_boost", 1.0) != 1.0:
+                if not math.isclose(ex.get("recency_boost", 1.0), 1.0, rel_tol=1e-9, abs_tol=1e-9):
                     boosts.append(f"recency={ex['recency_boost']:.2f}x")
                 boost_part = f", {' '.join(boosts)}" if boosts else ""
                 exp_line = (
@@ -226,7 +227,7 @@ def cmd_get(args, cfg: config.AppConfig) -> None:
         )
     except (ValueError, IndexError) as exc:
         _die(f"get error: {exc}", 2)
-    except (FileNotFoundError, OSError) as exc:
+    except OSError as exc:
         _die(f"get error: {exc}", 1)
 
     if args.json:

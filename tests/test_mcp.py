@@ -248,3 +248,37 @@ def test_mcp_cli_subprocess_smoke(tmp_path):
     assert len(lines) == 2
     assert lines[0]["result"]["serverInfo"]["name"] == "muse-memory"
     assert "Hello Muse." in lines[1]["result"]["structuredContent"]["text"]
+
+
+def test_mcp_isolates_runtime_error_from_embeddings(tmp_path, monkeypatch):
+    cfg = _setup_corpus(tmp_path, monkeypatch)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("downloaded model file is empty")
+
+    monkeypatch.setattr(mcp_server.search, "hybrid_search", _boom)
+    responses, _ = _roundtrip(
+        cfg,
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "memory_search", "arguments": {"query": "Alex"}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "memory_get", "arguments": {"target": "MEMORY.md"}},
+            },
+        ],
+    )
+    assert len(responses) == 3
+    assert responses[1]["id"] == 2
+    assert responses[1]["result"]["isError"] is True
+    assert "downloaded model file is empty" in responses[1]["result"]["content"][0]["text"]
+    assert responses[2]["id"] == 3
+    assert responses[2]["result"]["isError"] is False
+    assert "Ship release notes" in responses[2]["result"]["structuredContent"]["text"]
