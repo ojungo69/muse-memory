@@ -29,7 +29,7 @@ def test_target_files_exclusions_broken_symlinks_and_flat_dedup(tmp_path):
 
     found = chunking.target_files(memory_file=mem_file, memory_dir=mem_dir)
     rels = [chunking.rel_display(p, root=root) for p in found]
-    assert rels == ["MEMORY.md", "memory/2026-11-25.md", "memory/notes/bank/keep.md"]
+    assert rels == ["MEMORY.md", "memory/2026-11-25.md", "memory/bank/skip.md", "memory/notes/bank/keep.md"]
 
     # Flat layout: memory_dir == root must not duplicate MEMORY.md
     flat = root / "flat-vault"
@@ -190,4 +190,81 @@ def test_rel_display_fallbacks_and_disabled_memory_file(tmp_path):
     assert [chunking.rel_display(p, root=cfg.root) for p in chunking.target_files(cfg)] == [
         "memory/2026-11-29.md"
     ]
+
+
+def test_tier_classification_citations_frontmatter_separation_and_end_lines(tmp_path):
+    assert chunking.classify_tier("MEMORY.md") == "evergreen"
+    assert chunking.classify_tier("SUMMARY.md", memory_file_rel="SUMMARY.md") == "evergreen"
+    assert chunking.classify_tier("memory/bank/world.md") == "bank"
+    assert chunking.classify_tier("bank/opinions.md") == "bank"
+    assert chunking.classify_tier("memory/people/alex-rivera.md") == "entity"
+    assert chunking.classify_tier("memory/groups/core.md") == "entity"
+    assert chunking.classify_tier("memory/2026-12-01.md") == "daily"
+    assert chunking.classify_tier("memory/notes/misc.md") == "other"
+
+    assert chunking.format_citation("MEMORY.md", 3, 3) == "MEMORY.md#L3"
+    assert chunking.format_citation("MEMORY.md", 3, 8) == "MEMORY.md#L3-L8"
+
+    person = tmp_path / "alex.md"
+    person.write_text(
+        "---\n"
+        "summary: Staff technical writer\n"
+        "aliases: [Alex, アレックス]\n"
+        "tags: [docs, release]\n"
+        "role: Lead Writer\n"
+        "---\n"
+        "# Alex Rivera\n"
+        "Line one.\n"
+        "Line two.\n",
+        encoding="utf-8",
+    )
+    chs = chunking.chunk_file(person)
+    assert len(chs) == 1
+    assert "---" not in chs[0]["text"]
+    assert chs[0]["start_line"] == 7 and chs[0]["end_line"] == 9
+    assert chs[0]["fm_meta"]["aliases"] == ["Alex", "アレックス"]
+    meta_s = chunking.format_chunk_meta("memory/people/alex.md", chs[0]["heading_path"], "2026-11-28", fm_meta=chs[0]["fm_meta"])
+    assert "aliases: Alex, アレックス" in meta_s and "summary: Staff technical writer" in meta_s and meta_s.endswith("2026-11-28]")
+
+    # Frontmatter-only stub file remains searchable via synthesized summary chunk
+    stub = tmp_path / "stub.md"
+    stub.write_text("---\ntitle: Stub Person\naliases: [スタブ]\nsummary: Contact stub\n---\n", encoding="utf-8")
+    stub_chs = chunking.chunk_file(stub)
+    assert len(stub_chs) == 1
+    assert stub_chs[0]["start_line"] == 1 and stub_chs[0]["end_line"] == 5
+    assert "Stub Person" in stub_chs[0]["text"] and "スタブ" in stub_chs[0]["text"]
+
+    # Title-only frontmatter note is also searchable
+    title_only = tmp_path / "title_only.md"
+    title_only.write_text("---\ntitle: Solo Title\n---\n", encoding="utf-8")
+    to_chs = chunking.chunk_file(title_only)
+    assert len(to_chs) == 1 and "Solo Title" in to_chs[0]["text"]
+
+    # External symlinks in memory/ and default MEMORY.md cannot escape corpus discovery
+    vault = tmp_path / "confined"
+    (vault / "memory").mkdir(parents=True)
+    outside = tmp_path / "outside_secret.md"
+    outside.write_text("# Secret\nDo not index\n", encoding="utf-8")
+    (vault / "MEMORY.md").symlink_to(outside)
+    (vault / "memory" / "escape.md").symlink_to(outside)
+    (vault / "memory" / "ok.md").write_text("# OK\nInside vault\n", encoding="utf-8")
+    cfg_c = config.load_config(root=vault, cwd=tmp_path)
+    rels_c = [chunking.rel_display(p, root=cfg_c.root) for p in chunking.target_files(cfg_c)]
+    assert rels_c == ["memory/ok.md"]
+
+    # Custom memory_dir normalizes bank/entity/daily tiers relative to configured directory
+    custom_vault = tmp_path / "custom_memdir"
+    (custom_vault / "notes" / "bank").mkdir(parents=True)
+    (custom_vault / "notes" / "people").mkdir(parents=True)
+    cfg_m = config.load_config(root=custom_vault, memory_dir=custom_vault / "notes", cwd=tmp_path)
+    md_rel = chunking.memory_dir_rel(cfg_m)
+    assert md_rel == "notes"
+    assert chunking.classify_tier("notes/bank/world.md", memory_dir_rel=md_rel) == "bank"
+    assert chunking.classify_tier("notes/people/alex.md", memory_dir_rel=md_rel) == "entity"
+    assert chunking.classify_tier("notes/2026-12-01.md", memory_dir_rel=md_rel) == "daily"
+
+    # Frontmatter date precedence: search prefers `date`, freshness prefers `updated`
+    fm_lines = ["---", "date: 2026-01-01", "updated: 2026-12-16", "---", "# Note"]
+    assert chunking.extract_frontmatter_date(fm_lines) == "2026-01-01"
+    assert chunking.extract_frontmatter_date(fm_lines, prefer_updated=True) == "2026-12-16"
 

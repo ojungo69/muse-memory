@@ -8,7 +8,7 @@ import sqlite3
 import unicodedata
 from typing import TYPE_CHECKING, Callable, Sequence
 
-from . import config, db
+from . import chunking, config, db
 
 if TYPE_CHECKING:  # pragma: no cover
     import numpy as np
@@ -16,6 +16,14 @@ if TYPE_CHECKING:  # pragma: no cover
 HYBRID_FTS_BASE, HYBRID_FTS_SPAN, HYBRID_BM25_TAU = 0.35, 1.45, 3.0
 HYBRID_REL_BM25_MIX, HYBRID_REL_VEC_MIX, HYBRID_VEC_WEIGHT, HYBRID_RRF_K = 0.30, 0.25, 1.0, 20
 SHORT_TERM_WEIGHT = 2.5
+TIER_BOOSTS: dict[str, float] = {
+    "evergreen": 1.12,
+    "bank": 1.10,
+    "entity": 1.06,
+    "daily": 1.0,
+    "other": 1.0,
+}
+RECENCY_FLOOR, RECENCY_SPAN = 0.85, 0.15
 
 _UNSPACED_RE = re.compile(
     r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
@@ -85,12 +93,43 @@ def _fold_literal(text: str | None) -> str:
     return unicodedata.normalize("NFC", stripped)
 
 
-def _norm_since(since: str | datetime.date | None) -> str | None:
-    if since is None:
+def _norm_date(val: str | datetime.date | None) -> str | None:
+    if val is None:
         return None
-    if isinstance(since, (datetime.datetime, datetime.date)):
-        return (since.date() if isinstance(since, datetime.datetime) else since).isoformat()
-    return datetime.date.fromisoformat(raw).isoformat() if (raw := str(since).strip()) else None
+    if isinstance(val, (datetime.datetime, datetime.date)):
+        return (val.date() if isinstance(val, datetime.datetime) else val).isoformat()
+    return datetime.date.fromisoformat(raw).isoformat() if (raw := str(val).strip()) else None
+
+
+def _norm_tiers(tiers: Sequence[str] | None) -> frozenset[str] | None:
+    if not tiers:
+        return None
+    out: set[str] = set()
+    valid = set(config.VALID_TIERS)
+    for raw in tiers:
+        for part in str(raw).split(","):
+            t = part.strip().lower()
+            if not t:
+                continue
+            if t not in valid:
+                raise ValueError(f"Unsupported memory tier: {t!r} (available: {', '.join(config.VALID_TIERS)})")
+            out.add(t)
+    return frozenset(out) if out else None
+
+
+def _recency_multiplier(
+    tier: str, doc_date: str | None, *, ref_today: datetime.date, half_life_days: float
+) -> float:
+    if tier != "daily" or not doc_date or half_life_days <= 0.0:
+        return 1.0
+    try:
+        d = datetime.date.fromisoformat(doc_date)
+    except ValueError:
+        return 1.0
+    age_days = (ref_today - d).days
+    if age_days <= 0:
+        return 1.0
+    return RECENCY_FLOOR + RECENCY_SPAN * (0.5 ** (age_days / half_life_days))
 
 
 def _parse_query_full(query: str) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
@@ -596,7 +635,14 @@ def hybrid_search(
     limit: int = 5,
     fts_only: bool = False,
     since: str | datetime.date | None = None,
+    until: str | datetime.date | None = None,
     path_filter: str | None = None,
+    tiers: Sequence[str] | None = None,
+    max_per_file: int | None = None,
+    recency: bool = True,
+    recency_today: datetime.date | None = None,
+    recency_half_life_days: float | None = None,
+    tier_boost: bool = True,
     explain: bool = False,
     cfg: config.AppConfig | None = None,
     spec: config.ModelSpec | None = None,
@@ -604,11 +650,23 @@ def hybrid_search(
     embed_fn: Callable[[Sequence[str]], list["np.ndarray"]] | None = None,
     _schema_checked: bool = False,
 ) -> list[dict]:
+    if max_per_file is not None and max_per_file <= 0:
+        raise ValueError(f"max_per_file must be >= 1, got {max_per_file}")
+    if path_filter is not None and not isinstance(path_filter, str):
+        raise ValueError("path_filter must be a string")
+    since_str = _norm_date(since)
+    until_str = _norm_date(until)
+    tier_set = _norm_tiers(tiers)
     if not query or not query.strip() or limit <= 0:
         return []
-    since_str = _norm_since(since)
     path_sub = _fold(path_filter.strip()) if (path_filter and path_filter.strip()) else None
     sp = spec if spec is not None else (cfg.model_spec if cfg is not None else config.active_model_spec())
+    ref_today = datetime.date.today() if recency_today is None else recency_today
+    hl_days = (
+        float(recency_half_life_days)
+        if recency_half_life_days is not None
+        else (cfg.recency_half_life_days if cfg is not None else config.DEFAULT_RECENCY_HALF_LIFE_DAYS)
+    )
 
     pending_cache: tuple[str, "np.ndarray"] | None = None
     out: list[dict] = []
@@ -616,10 +674,27 @@ def hybrid_search(
         if not _schema_checked:
             db.require_current_schema(conn, spec=sp, check_model=not fts_only)
 
+        if since_str and until_str and since_str > until_str:
+            return []
+
         allowed_ids = None
-        if since_str or path_sub:
-            sql = "SELECT id, path FROM chunks" + (" WHERE doc_date != '' AND doc_date >= ?" if since_str else "")
-            allowed_ids = {int(c) for c, p in conn.execute(sql, [since_str] if since_str else []) if (not path_sub or path_sub in _fold(p))}
+        if since_str or until_str or path_sub or tier_set:
+            clauses: list[str] = []
+            params: list = []
+            if since_str:
+                clauses.append("doc_date != '' AND doc_date >= ?")
+                params.append(since_str)
+            if until_str:
+                clauses.append("doc_date != '' AND doc_date <= ?")
+                params.append(until_str)
+            if tier_set:
+                ph = ",".join("?" for _ in tier_set)
+                clauses.append(f"tier IN ({ph})")
+                params.extend(sorted(tier_set))
+            sql = "SELECT id, path FROM chunks" + (f" WHERE {' AND '.join(clauses)}" if clauses else "")
+            allowed_ids = {
+                int(c) for c, p in conn.execute(sql, params) if (not path_sub or path_sub in _fold(p))
+            }
         if (allowed_ids is not None and not allowed_ids) or (allowed_ids is None and conn.execute("SELECT 1 FROM chunks LIMIT 1").fetchone() is None):
             return []
 
@@ -634,79 +709,122 @@ def hybrid_search(
                 if not hit:
                     pending_cache = (query, qemb)
 
-        pool = max(limit * 10, 60)
-        fts_rows, n_units = _lexical_search(conn, query, pool, since_str=since_str, allowed_ids=allowed_ids)
-        vec_rows = [] if (fts_only or qemb is None) else _vec_search(conn, qemb, pool, since_str=since_str, allowed_ids=allowed_ids)
+        def _rank_with_pool(cur_pool: int) -> tuple[list[dict], bool]:
+            fts_rows, n_units = _lexical_search(conn, query, cur_pool, since_str=since_str, allowed_ids=allowed_ids)
+            vec_rows = [] if (fts_only or qemb is None) else _vec_search(conn, qemb, cur_pool, since_str=since_str, allowed_ids=allowed_ids)
+            saturated = len(fts_rows) >= cur_pool or len(vec_rows) >= cur_pool
 
-        scores: dict[int, float] = {}
-        fts_w = 0.0
-        fts_rrf_map: dict[int, float] = {}
-        fts_bm_map: dict[int, float] = {}
-        fts_idf_map: dict[int, float] = {}
-        fts_rank_map: dict[int, int] = {}
-        vec_rrf_map: dict[int, float] = {}
-        vec_sim_map: dict[int, float] = {}
-        vec_rank_map: dict[int, int] = {}
+            scores: dict[int, float] = {}
+            fts_w = 0.0
+            fts_rrf_map: dict[int, float] = {}
+            fts_bm_map: dict[int, float] = {}
+            fts_idf_map: dict[int, float] = {}
+            fts_rank_map: dict[int, int] = {}
+            vec_rrf_map: dict[int, float] = {}
+            vec_sim_map: dict[int, float] = {}
+            vec_rank_map: dict[int, int] = {}
 
-        if fts_rows:
-            bms = [max(0.0, float(lex_sc)) for _, lex_sc, _, _ in fts_rows]
-            max_bm = max(bms) or 1.0
-            fts_w = HYBRID_FTS_BASE + HYBRID_FTS_SPAN * min(1.0, (max_bm / n_units) / HYBRID_BM25_TAU)
-            for rank, ((cid, _, bm_only, short_idf), bm_pos) in enumerate(zip(fts_rows, bms)):
-                contrib = (fts_w * ((1.0 - HYBRID_REL_BM25_MIX) + HYBRID_REL_BM25_MIX * (bm_pos / max_bm))) / (HYBRID_RRF_K + rank)
-                scores[cid] = scores.get(cid, 0.0) + contrib
-                if explain:
-                    fts_rrf_map[cid] = contrib
-                    fts_bm_map[cid] = max(0.0, float(bm_only))
-                    fts_idf_map[cid] = max(0.0, float(short_idf))
-                    fts_rank_map[cid] = rank + 1
+            if fts_rows:
+                bms = [max(0.0, float(lex_sc)) for _, lex_sc, _, _ in fts_rows]
+                max_bm = max(bms) or 1.0
+                fts_w = HYBRID_FTS_BASE + HYBRID_FTS_SPAN * min(1.0, (max_bm / n_units) / HYBRID_BM25_TAU)
+                for rank, ((cid, _, bm_only, short_idf), bm_pos) in enumerate(zip(fts_rows, bms)):
+                    contrib = (fts_w * ((1.0 - HYBRID_REL_BM25_MIX) + HYBRID_REL_BM25_MIX * (bm_pos / max_bm))) / (HYBRID_RRF_K + rank)
+                    scores[cid] = scores.get(cid, 0.0) + contrib
+                    if explain:
+                        fts_rrf_map[cid] = contrib
+                        fts_bm_map[cid] = max(0.0, float(bm_only))
+                        fts_idf_map[cid] = max(0.0, float(short_idf))
+                        fts_rank_map[cid] = rank + 1
 
-        if vec_rows:
-            sims = [max(0.0, float(sim)) for _, sim in vec_rows]
-            max_sim = max(sims) or 1.0
-            for rank, ((cid, raw_sim), sim_pos) in enumerate(zip(vec_rows, sims)):
-                rel_vec = (1.0 - HYBRID_REL_VEC_MIX) + HYBRID_REL_VEC_MIX * (sim_pos / max_sim)
-                contrib = (HYBRID_VEC_WEIGHT * rel_vec) / (HYBRID_RRF_K + rank)
-                scores[cid] = scores.get(cid, 0.0) + contrib
-                if explain:
-                    vec_rrf_map[cid] = contrib
-                    vec_sim_map[cid] = float(raw_sim)
-                    vec_rank_map[cid] = rank + 1
+            if vec_rows:
+                sims = [max(0.0, float(sim)) for _, sim in vec_rows]
+                max_sim = max(sims) or 1.0
+                for rank, ((cid, raw_sim), sim_pos) in enumerate(zip(vec_rows, sims)):
+                    rel_vec = (1.0 - HYBRID_REL_VEC_MIX) + HYBRID_REL_VEC_MIX * (sim_pos / max_sim)
+                    contrib = (HYBRID_VEC_WEIGHT * rel_vec) / (HYBRID_RRF_K + rank)
+                    scores[cid] = scores.get(cid, 0.0) + contrib
+                    if explain:
+                        vec_rrf_map[cid] = contrib
+                        vec_sim_map[cid] = float(raw_sim)
+                        vec_rank_map[cid] = rank + 1
 
-        if scores:
-            ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
-            ids = [cid for cid, _ in ranked]
-            by_id = {
-                int(c): (p, h, hp or h, dd or None, int(sl), tx)
-                for c, p, h, hp, dd, sl, tx in conn.execute(
-                    f"SELECT id, path, heading, heading_path, doc_date, start_line, text FROM chunks WHERE id IN ({','.join('?' for _ in ids)})", ids
-                )
-            }
-            for cid, sc in ranked:
-                if (r := by_id.get(cid)) is None:
-                    continue
-                row: dict = {
-                    "path": r[0],
-                    "heading": r[1],
-                    "heading_path": r[2],
-                    "doc_date": r[3],
-                    "start_line": r[4],
-                    "text": r[5],
-                    "score": sc,
-                }
-                if explain:
-                    row["explain"] = {
-                        "fts": round(fts_rrf_map.get(cid, 0.0), 6),
-                        "vec": round(vec_rrf_map.get(cid, 0.0), 6),
-                        "rrf": round(sc, 6),
-                        "fts_weight": round(fts_w, 4),
-                        "fts_bm25": round(fts_bm_map.get(cid, 0.0), 4),
-                        "fts_short_idf": round(fts_idf_map.get(cid, 0.0), 4),
-                        "fts_rank": fts_rank_map.get(cid),
-                        "vec_sim": round(vec_sim_map[cid], 4) if cid in vec_sim_map else None,
-                        "vec_rank": vec_rank_map.get(cid),
+            ranked_out: list[dict] = []
+            if scores:
+                cand_ids = list(scores.keys())
+                by_id: dict[int, tuple[str, str, str, str | None, int, int, str, str]] = {}
+                for i in range(0, len(cand_ids), 500):
+                    batch = cand_ids[i : i + 500]
+                    for c, p, h, hp, dd, sl, el, tr, tx in conn.execute(
+                        f"SELECT id, path, heading, heading_path, doc_date, start_line, end_line, tier, text "
+                        f"FROM chunks WHERE id IN ({','.join('?' for _ in batch)})",
+                        batch,
+                    ):
+                        sl_i = int(sl)
+                        el_i = int(el) if el and int(el) >= sl_i else sl_i
+                        by_id[int(c)] = (p, h, hp or h, dd or None, sl_i, el_i, tr or "other", tx)
+
+                boosted: list[tuple[int, float, float, float, float]] = []
+                for cid, raw_rrf in scores.items():
+                    if (r := by_id.get(cid)) is None:
+                        continue
+                    t_b = TIER_BOOSTS.get(r[6], 1.0) if tier_boost else 1.0
+                    r_b = _recency_multiplier(r[6], r[3], ref_today=ref_today, half_life_days=hl_days) if recency else 1.0
+                    boosted.append((cid, raw_rrf * t_b * r_b, raw_rrf, t_b, r_b))
+
+                boosted.sort(key=lambda it: (-it[1], it[0]))
+                per_file_counts: dict[str, int] = {}
+                for cid, final_sc, raw_rrf, t_b, r_b in boosted:
+                    r = by_id[cid]
+                    if max_per_file is not None:
+                        cnt = per_file_counts.get(r[0], 0)
+                        if cnt >= max_per_file:
+                            continue
+                        per_file_counts[r[0]] = cnt + 1
+                    row: dict = {
+                        "path": r[0],
+                        "heading": r[1],
+                        "heading_path": r[2],
+                        "doc_date": r[3],
+                        "start_line": r[4],
+                        "end_line": r[5],
+                        "tier": r[6],
+                        "citation": chunking.format_citation(r[0], r[4], r[5]),
+                        "text": r[7],
+                        "score": final_sc,
                     }
-                out.append(row)
+                    if explain:
+                        row["explain"] = {
+                            "fts": round(fts_rrf_map.get(cid, 0.0), 6),
+                            "vec": round(vec_rrf_map.get(cid, 0.0), 6),
+                            "raw_rrf": round(raw_rrf, 6),
+                            "rrf": round(raw_rrf, 6),
+                            "score": round(final_sc, 6),
+                            "tier": r[6],
+                            "tier_boost": round(t_b, 4),
+                            "recency_boost": round(r_b, 4),
+                            "fts_weight": round(fts_w, 4),
+                            "fts_bm25": round(fts_bm_map.get(cid, 0.0), 4),
+                            "fts_short_idf": round(fts_idf_map.get(cid, 0.0), 4),
+                            "fts_rank": fts_rank_map.get(cid),
+                            "vec_sim": round(vec_sim_map[cid], 4) if cid in vec_sim_map else None,
+                            "vec_rank": vec_rank_map.get(cid),
+                        }
+                    ranked_out.append(row)
+                    if len(ranked_out) >= limit:
+                        break
+            return ranked_out, saturated
+
+        pool = max(limit * 10, 60)
+        out, saturated = _rank_with_pool(pool)
+        if max_per_file is not None and len(out) < limit and saturated:
+            total_cands = (
+                len(allowed_ids)
+                if allowed_ids is not None
+                else int(conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
+            )
+            if total_cands > pool:
+                out, _ = _rank_with_pool(total_cands)
 
     if pending_cache is not None and not conn.in_transaction:
         db.store_cached_query_embedding(conn, pending_cache[0], pending_cache[1], spec=sp)

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 (2026-12-16)
+
+- **Muse native memory layout support (schema v5)**:
+  - `memory/bank/` (`world.md`, `experience.md`, `opinions.md`) is now indexed and searchable by default while remaining excluded from `mboost lint` by default (preventing duplicate task alerts; opt in with `lint --include-bank`).
+  - YAML frontmatter (`title`, `summary`/`description`, `aliases`, `tags`, `role`) is separated from chunk body text and injected into chunk search metadata so entity notes (`memory/people/`, `memory/groups/`) match by alias and summary across all sections.
+  - Every chunk records exact `end_line` and Muse memory `tier` (`evergreen`, `bank`, `entity`, `daily`, `other`), with automatic staged rebuild from schema v4 and preserved `embed_cache`.
+- **Tier- and recency-aware hybrid ranking & filters**:
+  - Gentle curated-tier priority boost (`evergreen`, `bank`, `entity`) and `daily`-only soft recency decay (half-life configurable via `recency_half_life_days`; disable with `--no-recency` / `--no-tier-boost`).
+  - Added `--until YYYY-MM-DD`, `--tier`, and `--max-per-file` filters plus Muse-compatible `citation` (`path#Lstart-Lend`), `end_line`, `tier`, and extended `--explain` boost telemetry.
+- **Two-stage read-only retrieval (`mboost get`)**:
+  - Fetch exact citations (`path#Lstart-Lend`, `path:line`), `--context N` windows, or fence-aware `--section` / `--heading` spans strictly within the read-only corpus (rejecting traversal, escaping symlinks, excluded dirs, and non-Markdown paths).
+- **Muse memory health diagnostics**:
+  - `mboost status` and `mboost lint` now monitor standing context-file character budgets (`MEMORY.md`, `AGENTS.md`, `USER.md`, `SOUL.md`) and daily-to-curated consolidation lag.
+- **Zero-dependency stdio MCP server (`mboost mcp`) & Muse templates**:
+  - Added stdlib JSON-RPC 2.0 MCP server (`memory_search`, `memory_get`, `memory_lint`, `memory_status`) reusing the warm in-process ONNX session across queries.
+  - Bundled `integrations/muse/` (`SKILL.md`, `AGENTS.snippet.md`, `mcp-config.example.json`).
+
 ## 0.2.1 (2026-12-11)
 
 - **Search auto-refresh**: `mboost search` now refreshes changed files

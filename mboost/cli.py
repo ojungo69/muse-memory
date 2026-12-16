@@ -5,18 +5,20 @@ import argparse
 import contextlib
 import datetime
 import json
+import math
 import os
 import re
 import sqlite3
 import sys
 import tomllib
+from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import AbstractSet
+from typing import NoReturn
 
 from . import config
 
 
-def _die(msg: str, code: int = 1) -> None:
+def _die(msg: str, code: int = 1) -> NoReturn:
     print(msg, file=sys.stderr)
     sys.exit(code)
 
@@ -58,6 +60,11 @@ def safe_write_output(
         raise ValueError(f"--out path is a directory, not a file: {target}")
     if mf is not None and real == Path(os.path.realpath(mf)):
         raise ValueError(f"--out cannot overwrite read-only memory file: {target} (-> {real})")
+    if app_cfg is not None:
+        for ctx_name in config.STANDING_CONTEXT_FILES:
+            ctx_path = app_cfg.root / ctx_name
+            if real == Path(os.path.realpath(ctx_path)):
+                raise ValueError(f"--out cannot overwrite read-only context file: {target} (-> {real})")
     if md is not None:
         md_real = Path(os.path.realpath(md))
         if real == md_real or real.is_relative_to(md_real):
@@ -103,6 +110,21 @@ def cmd_search(args, cfg: config.AppConfig) -> None:
             since_val = datetime.date.fromisoformat(since_val.strip()).isoformat()
         except ValueError:
             _die(f"Invalid --since date (expected YYYY-MM-DD): {since_val}", 2)
+    until_val = getattr(args, "until", None)
+    if until_val:
+        try:
+            until_val = datetime.date.fromisoformat(until_val.strip()).isoformat()
+        except ValueError:
+            _die(f"Invalid --until date (expected YYYY-MM-DD): {until_val}", 2)
+    max_per_file = getattr(args, "max_per_file", None)
+    if max_per_file is not None and max_per_file <= 0:
+        _die("--max-per-file must be >= 1.", 2)
+    raw_tiers = getattr(args, "tier", None)
+    if raw_tiers:
+        try:
+            search._norm_tiers(raw_tiers)
+        except ValueError as exc:
+            _die(f"search error: {exc}", 2)
     try:
         conn = db.open_db(db_path)
         db.defer_checkpoints(conn)
@@ -142,7 +164,12 @@ def cmd_search(args, cfg: config.AppConfig) -> None:
                 limit=args.limit,
                 fts_only=args.fts_only,
                 since=since_val,
+                until=until_val,
                 path_filter=args.path,
+                tiers=raw_tiers,
+                max_per_file=max_per_file,
+                recency=not getattr(args, "no_recency", False),
+                tier_boost=not getattr(args, "no_tier_boost", False),
                 explain=args.explain,
                 cfg=cfg,
             )
@@ -164,16 +191,61 @@ def cmd_search(args, cfg: config.AppConfig) -> None:
                 vr = f"#{ex['vec_rank']}" if ex["vec_rank"] is not None else "-"
                 vs = f"{ex['vec_sim']:.4f}" if ex["vec_sim"] is not None else "-"
                 idf_part = f", idf={ex['fts_short_idf']:.2f}" if ex.get("fts_short_idf") else ""
+                boosts = []
+                if not math.isclose(ex.get("tier_boost", 1.0), 1.0, rel_tol=1e-9, abs_tol=1e-9):
+                    boosts.append(f"tier={ex['tier_boost']:.2f}x")
+                if not math.isclose(ex.get("recency_boost", 1.0), 1.0, rel_tol=1e-9, abs_tol=1e-9):
+                    boosts.append(f"recency={ex['recency_boost']:.2f}x")
+                boost_part = f", {' '.join(boosts)}" if boosts else ""
                 exp_line = (
                     f"   explain: rrf={ex['rrf']:.4f} "
                     f"(fts={ex['fts']:.4f} [{fr}, bm25={ex['fts_bm25']:.2f}{idf_part}, w={ex['fts_weight']:.2f}]"
-                    f" + vec={ex['vec']:.4f} [{vr}, cos={vs}])\n"
+                    f" + vec={ex['vec']:.4f} [{vr}, cos={vs}]{boost_part})\n"
                 )
+            cite = r.get("citation") or f"{r['path']}:{r['start_line']}"
+            tier_tag = f"{r['tier']} | " if r.get("tier") else ""
             print(
-                f"## {i}. {r['path']}:{r['start_line']}  [{r['heading']}]  (score {r['score']:.4f})\n"
+                f"## {i}. {cite}  [{tier_tag}{r['heading']}]  (score {r['score']:.4f})\n"
                 f"{exp_line}"
                 f"{snip[:220] + '…' if len(snip) > 220 else snip}\n"
             )
+
+
+def cmd_get(args, cfg: config.AppConfig) -> None:
+    from . import retrieve
+
+    try:
+        res = retrieve.get_memory(
+            args.target,
+            cfg=cfg,
+            start_line=args.start_line,
+            end_line=args.end_line,
+            context=args.context,
+            section=args.section,
+            heading=args.heading,
+            max_chars=args.max_chars,
+        )
+    except (ValueError, IndexError) as exc:
+        _die(f"get error: {exc}", 2)
+    except OSError as exc:
+        _die(f"get error: {exc}", 1)
+
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+
+    loc = res["heading_path"] or res["heading"]
+    print(f"# {res['citation']}  [{res['tier']} | {loc}]  (lines {res['start_line']}-{res['end_line']}/{res['total_lines']})")
+    if res["text"]:
+        print(res["text"])
+    if res["truncated"]:
+        print("… (truncated)")
+
+
+def cmd_mcp(args, cfg: config.AppConfig) -> None:
+    from . import mcp_server
+
+    mcp_server.serve_stdio(cfg)
 
 
 def cmd_models(args, cfg: config.AppConfig) -> None:
@@ -261,6 +333,7 @@ def cmd_lint(args, cfg: config.AppConfig) -> None:
             no_ack=args.no_ack,
             heuristics=args.heuristics,
             only_open=args.only_open,
+            include_bank=getattr(args, "include_bank", False),
         )
     except OSError as exc:
         _die(f"lint error: {exc}", 1)
@@ -364,60 +437,30 @@ def cmd_lint_ack(args, cfg: config.AppConfig) -> None:
 
 
 def cmd_status(args, cfg: config.AppConfig) -> None:
-    from . import ack, chunking, db, embeddings
+    from . import lint
 
     try:
-        files = chunking.target_files(cfg)
+        payload = lint.collect_status(cfg, check_fts=args.check_fts)
     except OSError as exc:
         _die(f"status error: {exc}", 1)
-    total_bytes, today, warnings = sum(p.stat().st_size for p in files if p.exists()), datetime.date.today(), []
-    idx_err, idx_st = None, None
-    try:
-        idx_st = db.inspect_index_status(cfg=cfg, files=files, check_fts=args.check_fts)
-    except (sqlite3.OperationalError, ValueError) as exc:
-        idx_err = str(exc)
-        warnings.append(f"index: {exc}")
-    if idx_st and idx_st.get("fts_ok") is False:
-        warnings.append("index: FTS5 integrity-check failed; run `mboost index --full`")
-    cache_st = embeddings.inspect_model_cache(cfg=cfg)
-    if cache_st["missing"]:
-        warnings.append(f"model-cache missing: {', '.join(cache_st['missing'])}")
-    if cache_st["residue"]:
-        warnings.append(f"model-cache residue detected: {', '.join(cache_st['residue'])}")
-    ack_info: dict = {"ok": True, "active": 0, "expired": 0}
-    try:
-        acks = ack.load_acks(cfg=cfg, strict=True)
-        act = sum(1 for e in acks.values() if ack.is_ack_active(e, today=today))
-        ack_info.update({"active": act, "expired": len(acks) - act})
-    except (ack.AckLoadError, OSError) as exc:
-        ack_info = {"ok": False, "error": str(exc)}
-        warnings.append(f"lint-ack: {exc}")
-    if idx_st and idx_st.get("over_chunk_limit"):
-        warnings.append(f"chunk count ({idx_st['chunks']}) exceeds recommended limit ({config.MAX_RECOMMENDED_CHUNKS})")
 
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "today": today.isoformat(),
-                    "corpus": {"root": str(cfg.root), "files": len(files), "bytes": total_bytes},
-                    "index": idx_st if idx_st is not None else {"error": idx_err},
-                    "model_cache": cache_st,
-                    "lint_ack": ack_info,
-                    "warnings": warnings,
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
 
-    print(f"# muse-memory status ({today.isoformat()})")
-    print(f"corpus: {len(files)} files ({total_bytes / 1024:.1f} KiB, read-only, root={cfg.root})")
-    if idx_err:
-        print(f"index: ERROR ({idx_err})")
-    elif not idx_st or not idx_st["exists"]:
-        print(f"index: not built ({(idx_st or {}).get('path', '')})")
+    corpus = payload["corpus"]
+    idx_st = payload["index"]
+    cache_st = payload["model_cache"]
+    ack_info = payload["lint_ack"]
+    health = payload["health"]
+    warnings = payload["warnings"]
+
+    print(f"# muse-memory status ({payload['today']})")
+    print(f"corpus: {corpus['files']} files ({corpus['bytes'] / 1024:.1f} KiB, read-only, root={cfg.root})")
+    if "error" in idx_st:
+        print(f"index: ERROR ({idx_st['error']})")
+    elif not idx_st.get("exists"):
+        print(f"index: not built ({idx_st.get('path', '')})")
     else:
         ns, nd = len(idx_st["stale_files"]), len(idx_st["deleted_files"])
         fresh = "up to date" if (ns == 0 and nd == 0) else f"stale={ns}, deleted={nd}"
@@ -445,6 +488,14 @@ def cmd_status(args, cfg: config.AppConfig) -> None:
         f"lint-ack: {ack_info['active']} active ({ack_info['expired']} expired)"
         if ack_info["ok"]
         else f"lint-ack: ERROR ({ack_info['error']})"
+    )
+    ctx_bad = [c for c in health["context_files"] if c["status"] != "ok"]
+    ctx_summary = "OK" if not ctx_bad else f"WARN({len(ctx_bad)})"
+    cons = health["consolidation"]
+    cons_summary = "LAG" if cons["lagging"] else ("NO_BASELINE" if cons["status"] == "no_curated_baseline" else "OK")
+    print(
+        f"health: context={ctx_summary} (budget={health['context_budget_chars']}c), "
+        f"consolidation={cons_summary} (daily={cons['daily_files']}, curated={cons['curated_files']}, lag={cons['lag_days']}d)"
     )
     for w in warnings:
         print(f"Warning: {w}", file=sys.stderr)
@@ -486,12 +537,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_srch.add_argument("--limit", type=int, default=5, help="Max results to return (default: 5)")
     p_srch.add_argument("--fts-only", action="store_true", help="Lexical-only search without loading ONNX/numpy")
     p_srch.add_argument("--since", default=None, metavar="YYYY-MM-DD", help="Only return chunks dated on or after YYYY-MM-DD")
+    p_srch.add_argument("--until", default=None, metavar="YYYY-MM-DD", help="Only return chunks dated on or before YYYY-MM-DD")
     p_srch.add_argument("--path", default=None, metavar="SUBSTR", help="Only return chunks whose relative path contains SUBSTR")
-    p_srch.add_argument("--explain", action="store_true", help="Include per-result lexical/vector/RRF score breakdown")
+    p_srch.add_argument(
+        "--tier",
+        action="append",
+        default=None,
+        metavar="TIER",
+        help=f"Filter by memory tier (repeatable or comma-separated: {', '.join(config.VALID_TIERS)})",
+    )
+    p_srch.add_argument("--max-per-file", type=int, default=None, metavar="N", help="Cap results returned from any single file")
+    p_srch.add_argument("--no-recency", action="store_true", help="Disable daily-log recency decay boost")
+    p_srch.add_argument("--no-tier-boost", action="store_true", help="Disable curated-tier priority boost")
+    p_srch.add_argument("--explain", action="store_true", help="Include per-result lexical/vector/RRF/boost breakdown")
     p_srch.add_argument("--no-stale-check", action="store_true", help="Skip corpus file stat() staleness check before searching")
     p_srch.add_argument("--no-refresh", action="store_true", help="Warn about a stale index instead of refreshing it before searching")
     p_srch.add_argument("--json", action="store_true", help="Output search results as JSON")
     p_srch.set_defaults(func=cmd_search)
+
+    p_get = sub.add_parser("get", help="Read a citation (`path#Lstart-Lend`), line range, or Markdown section (read-only)")
+    _add_common_config_args(p_get, suppress_defaults=True)
+    p_get.add_argument("target", help="Corpus-relative path or citation (e.g. memory/2026-11-25.md#L10-L25)")
+    p_get.add_argument("--start-line", type=int, default=None, metavar="N", help="Explicit 1-based start line")
+    p_get.add_argument("--end-line", type=int, default=None, metavar="N", help="Explicit 1-based inclusive end line")
+    p_get.add_argument("--context", type=int, default=0, metavar="N", help="Extra lines before and after range (default: 0)")
+    p_get.add_argument("--section", action="store_true", help="Return the entire enclosing Markdown heading section")
+    p_get.add_argument("--heading", default=None, metavar="TEXT", help="Extract a specific Markdown heading section by title or path")
+    p_get.add_argument("--max-chars", type=int, default=24_000, metavar="N", help="Maximum characters to return (default: 24000)")
+    p_get.add_argument("--json", action="store_true", help="Output retrieved section as JSON")
+    p_get.set_defaults(func=cmd_get)
 
     p_mod = sub.add_parser("models", help="List built-in embedding model presets and local cache status")
     _add_common_config_args(p_mod, suppress_defaults=True)
@@ -505,6 +579,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_lint.add_argument("--only-action", action="store_true", help="Return only actionable items")
     p_lint.add_argument("--only-open", action="store_true", help="Return only explicit ⏳ OPEN items")
     p_lint.add_argument("--heuristics", action="store_true", help="Include legacy date+pending heuristics and 30d stale scan")
+    p_lint.add_argument("--include-bank", action="store_true", help="Include memory/bank/ files in lint scan (excluded by default)")
     p_lint.add_argument("--no-ack", action="store_true", help="Ignore lint-ack.json suppressions")
     p_lint.add_argument("--json", action="store_true", help="Output lint results as JSON")
     p_lint.set_defaults(func=cmd_lint)
@@ -539,6 +614,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("--check-fts", action="store_true", help="Run SQLite FTS5 external-content integrity-check")
     p_st.add_argument("--json", action="store_true", help="Output status as JSON")
     p_st.set_defaults(func=cmd_status)
+
+    p_mcp = sub.add_parser("mcp", help="Run read-only stdio MCP (Model Context Protocol) JSON-RPC server")
+    _add_common_config_args(p_mcp, suppress_defaults=True)
+    p_mcp.set_defaults(func=cmd_mcp)
     return ap
 
 

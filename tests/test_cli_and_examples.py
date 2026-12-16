@@ -48,10 +48,13 @@ def test_out_guard_standard_and_flat_layouts(tmp_path):
     existing_note.write_text("ORIGINAL NOTE", encoding="utf-8")
     cfg_std = config.load_config(root=root, cwd=tmp_path)
 
-    # 1) Direct MEMORY.md overwrite rejected
+    # 1) Direct MEMORY.md and standing context files (AGENTS.md/USER.md/SOUL.md) overwrite rejected
     with pytest.raises(ValueError, match="read-only memory file"):
         cli.safe_write_output(mem_file, "CLOBBER", cfg=cfg_std)
     assert mem_file.read_text(encoding="utf-8") == "ORIGINAL MEMORY"
+    for ctx_name in ("AGENTS.md", "USER.md", "SOUL.md"):
+        with pytest.raises(ValueError, match="read-only context file"):
+            cli.safe_write_output(root / ctx_name, "CLOBBER", cfg=cfg_std)
 
     # 2) Existing note inside memory/ rejected
     with pytest.raises(ValueError, match="read-only memory directory"):
@@ -130,10 +133,10 @@ def test_examples_corpus_cli_end_to_end(tmp_path, monkeypatch, capsys):
     shutil.copytree(EXAMPLE_CORPUS, corpus)
     _patch_offline_embeddings(monkeypatch, corpus / ".mboost" / "model-cache")
 
-    # 1. index
+    # 1. index (includes memory/bank/world.md)
     cli.main(["index", "--root", str(corpus)])
     out_idx = capsys.readouterr().out
-    assert "indexed 7 file(s)" in out_idx
+    assert "indexed 8 file(s)" in out_idx
 
     # 2. hybrid search + canary token in later chunk
     cli.main(["search", "AURORA-LATER-CHUNK-OK 2026-11-25", "--root", str(corpus), "--json"])
@@ -166,10 +169,23 @@ def test_examples_corpus_cli_end_to_end(tmp_path, monkeypatch, capsys):
     ko_hits = json.loads(capsys.readouterr().out)
     assert ko_hits and ko_hits[0]["path"] == "memory/2026-12-02.md"
 
-    # 4. --since + --path pre-filters
+    # 4. --since + --until + --path + --tier + alias search + `mboost get`
     cli.main(["search", "Project Beacon", "--since", "2026-11-20", "--path", "people/", "--root", str(corpus), "--json"])
     filt_hits = json.loads(capsys.readouterr().out)
     assert filt_hits and all(h["path"].startswith("memory/people/") for h in filt_hits)
+
+    cli.main(["search", "アレックス", "--tier", "entity", "--fts-only", "--root", str(corpus), "--json"])
+    alias_hits = json.loads(capsys.readouterr().out)
+    assert alias_hits and alias_hits[0]["path"] == "memory/people/alex-rivera.md"
+    assert alias_hits[0]["tier"] == "entity" and "#L" in alias_hits[0]["citation"]
+
+    cli.main(["search", "14-day rolling backups", "--tier", "bank", "--fts-only", "--root", str(corpus), "--json"])
+    bank_hits = json.loads(capsys.readouterr().out)
+    assert bank_hits and bank_hits[0]["path"] == "memory/bank/world.md" and bank_hits[0]["tier"] == "bank"
+
+    cli.main(["get", alias_hits[0]["citation"], "--section", "--json", "--root", str(corpus)])
+    got = json.loads(capsys.readouterr().out)
+    assert got["path"] == "memory/people/alex-rivera.md" and "Project Beacon" in got["text"]
 
     # 5. lint (conventions default) & --out rejection on corpus file
     with pytest.raises(SystemExit) as exc:
@@ -210,14 +226,15 @@ def test_examples_corpus_cli_end_to_end(tmp_path, monkeypatch, capsys):
     cli.main(["lint-ack", "rm", listed[0]["id"], "--root", str(corpus)])
     capsys.readouterr()
 
-    # 7. status --check-fts --json (4 sections, no timer field)
+    # 7. status --check-fts --json (includes Muse health diagnostics, no timer field)
     cli.main(["status", "--check-fts", "--json", "--root", str(corpus)])
     st = json.loads(capsys.readouterr().out)
-    assert set(st.keys()) == {"today", "corpus", "index", "model_cache", "lint_ack", "warnings"}
-    assert st["corpus"]["files"] == 7
+    assert set(st.keys()) == {"today", "corpus", "index", "model_cache", "lint_ack", "health", "warnings"}
+    assert st["corpus"]["files"] == 8
     assert st["index"]["fts_ok"] is True
     assert st["model_cache"]["ok"] is True
     assert st["lint_ack"] == {"ok": True, "active": 0, "expired": 0}
+    assert st["health"]["consolidation"]["lagging"] is False
     assert st["warnings"] == []
 
 

@@ -271,11 +271,11 @@ def test_schema_v2_to_v3_auto_rebuild_and_dual_fts_integrity(tmp_path):
         db.require_current_schema(c, spec=spec, check_model=True)
     c.close()
 
-    # Incremental index_files detects v2 mismatch and auto-rebuilds to v4 with dual FTS5
+    # Incremental index_files detects v2 mismatch and auto-rebuilds to v5 with dual FTS5
     res = db.index_files(full=False, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
     assert res["total_chunks"] == 1
     st = db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)
-    assert st["schema_version"] == 4
+    assert st["schema_version"] == 5
     assert st["fts_ok"] is True
 
     # Corrupt ONLY chunks_fts_words by dropping a row from it while leaving chunks_fts intact
@@ -411,7 +411,7 @@ def test_v2_to_v3_upgrade_with_open_wal_reader_and_pending_wal(tmp_path, monkeyp
                 with db.read_snapshot(r):
                     sv = r.execute("SELECT value FROM index_meta WHERE key='schema_version'").fetchone()[0]
                     cnt = r.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-                assert (sv, cnt) in {("2", 25), ("4", 1)}
+                assert (sv, cnt) in {("2", 25), ("5", 1)}
             except Exception as exc:
                 reader_errors.append(exc)
                 return
@@ -428,7 +428,7 @@ def test_v2_to_v3_upgrade_with_open_wal_reader_and_pending_wal(tmp_path, monkeyp
         try:
             assert live.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
             meta = db.require_current_schema(live, spec=spec, check_model=True)
-            assert meta["schema_version"] == "4"
+            assert meta["schema_version"] == "5"
             assert live.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 1
         finally:
             live.close()
@@ -445,7 +445,7 @@ def test_v2_to_v3_upgrade_with_open_wal_reader_and_pending_wal(tmp_path, monkeyp
     assert reader_errors == []
     assert not list(tmp_path.glob("*.rebuild-*.tmp"))
     st = db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)
-    assert st["schema_version"] == 4 and st["chunks"] == 1 and st["fts_ok"] is True
+    assert st["schema_version"] == 5 and st["chunks"] == 1 and st["fts_ok"] is True
 
 
 def test_pooling_change_identity_cache_isolation_and_v2_cache_migration(tmp_path):
@@ -577,7 +577,7 @@ def test_full_rebuild_recovers_corrupt_and_notadb_indexes(tmp_path, monkeypatch)
     db.index_files(full=True, db_path=db_corrupt, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
     c_wal = db.open_db(db_corrupt, write=True)
     c_wal.execute("PRAGMA wal_autocheckpoint=0")
-    c_wal.execute("UPDATE index_meta SET value='4' WHERE key='schema_version'")
+    c_wal.execute("UPDATE index_meta SET value='5' WHERE key='schema_version'")
     c_wal.commit()
     c_wal.close()
 
@@ -860,7 +860,7 @@ def test_unmarked_v3_cls_requires_rebuild_and_invalidates_builtin_identity_cache
     finally:
         cr2.close()
     st_rel = db.inspect_index_status(db_path=v3_cls_e5_db, files=[f1], root=root, spec=e5_mean, check_fts=True)
-    assert st_rel["schema_version"] == 4 and st_rel["pooling"] == "mean" and st_rel["embed_cache"] == 1 and st_rel["fts_ok"] is True
+    assert st_rel["schema_version"] == 5 and st_rel["pooling"] == "mean" and st_rel["embed_cache"] == 1 and st_rel["fts_ok"] is True
 
 
 def test_incremental_update_preserves_delete_mode_and_waits_for_active_reader(tmp_path, monkeypatch):
@@ -1056,26 +1056,102 @@ def test_schema_v3_to_v4_upgrade_preserves_marked_cache_and_blocks_v3_writer_han
         db.require_current_schema(c, spec=spec, check_model=True)
     c.close()
 
-    # Incremental index upgrades v3 -> v4, populates chunks_nfkc, and preserves marked embed_cache
+    # Incremental index upgrades v3 -> v5, populates chunks_nfkc/end_line/tier, and preserves marked embed_cache
     db.index_files(full=False, db_path=db_path, files=[f1], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
     st = db.inspect_index_status(db_path=db_path, files=[f1], root=root, spec=spec, check_fts=True)
-    assert st["schema_version"] == 4 and st["chunks"] == 1 and st["embed_cache"] == 1 and st["fts_ok"] is True
+    assert st["schema_version"] == 5 and st["chunks"] == 1 and st["embed_cache"] == 1 and st["fts_ok"] is True
 
-    c4 = db.open_db(db_path)
+    c5 = db.open_db(db_path)
     try:
-        # An older v3 indexer (SCHEMA_VERSION=3) rejects this v4 DB before touching chunks without chunks_nfkc
-        meta = dict(c4.execute("SELECT key, value FROM index_meta").fetchall())
-        assert meta["schema_version"] == "4"
+        # Older v3/v4 indexers reject this v5 DB cleanly
+        meta = dict(c5.execute("SELECT key, value FROM index_meta").fetchall())
+        assert meta["schema_version"] == "5"
         with monkeypatch.context() as mp:
-            mp.setattr(config, "SCHEMA_VERSION", 3)
+            mp.setattr(config, "SCHEMA_VERSION", 4)
             with pytest.raises(db.IndexSchemaError, match="schema version mismatch"):
-                db.require_current_schema(c4, spec=spec, check_model=True)
-        hits = search.hybrid_search(c4, "AI", fts_only=True, spec=spec)
+                db.require_current_schema(c5, spec=spec, check_model=True)
+        hits = search.hybrid_search(c5, "AI", fts_only=True, spec=spec)
         assert hits and hits[0]["heading"] == "Upgrade"
-        got_v, hit = db.get_cached_query_embedding(c4, "marked v3 query", spec=spec, embed_fn=lambda xs: [np.array([0, 1, 0, 0], dtype=np.float32)])
+        assert hits[0]["tier"] == "daily" and hits[0]["end_line"] >= hits[0]["start_line"]
+        got_v, hit = db.get_cached_query_embedding(c5, "marked v3 query", spec=spec, embed_fn=lambda xs: [np.array([0, 1, 0, 0], dtype=np.float32)])
         assert hit and np.allclose(got_v, vec)
     finally:
-        c4.close()
+        c5.close()
+
+
+def test_schema_v4_to_v5_upgrade_migrates_embed_cache_and_populates_tier_and_end_line(tmp_path):
+    root = tmp_path / "vault"
+    (root / "memory" / "bank").mkdir(parents=True)
+    f_bank = root / "memory" / "bank" / "world.md"
+    f_bank.write_text("# World\nLine 1\nLine 2\n", encoding="utf-8")
+    db_path = tmp_path / "v4.db"
+    spec = _dummy_spec(4)
+    vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    embed_fn = lambda xs: [vec.copy() for _ in xs]
+
+    c = sqlite3.connect(db_path)
+    c.executescript(
+        "CREATE TABLE index_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "CREATE TABLE files(path TEXT PRIMARY KEY, mtime REAL, size INTEGER);"
+        "CREATE TABLE chunks(id INTEGER PRIMARY KEY, path TEXT NOT NULL, heading TEXT NOT NULL,"
+        " heading_path TEXT NOT NULL DEFAULT '', doc_date TEXT NOT NULL DEFAULT '', start_line INTEGER NOT NULL,"
+        " meta TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, embedding BLOB NOT NULL);"
+        "CREATE VIRTUAL TABLE chunks_fts USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='trigram');"
+        "CREATE VIRTUAL TABLE chunks_fts_words USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2');"
+        "CREATE TABLE chunks_nfkc(chunk_id INTEGER PRIMARY KEY, meta_fold TEXT NOT NULL, text_fold TEXT NOT NULL);"
+        "CREATE TABLE embed_cache(model TEXT NOT NULL, text_hash TEXT NOT NULL, embedding BLOB NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (model, text_hash));"
+        "INSERT INTO index_meta VALUES ('schema_version', '4'), ('model_name', 'example/dummy'), ('dim', '4'), ('pooling', 'mean');"
+    )
+    qh = hashlib.sha256(b"v4 cached query").hexdigest()
+    c.execute("INSERT INTO embed_cache VALUES (?,?,?,?)", (db._cache_model_key(spec), qh, vec.tobytes(), "2026-12-11"))
+    c.commit()
+    with pytest.raises(db.IndexSchemaError, match="schema version mismatch"):
+        db.require_current_schema(c, spec=spec, check_model=True)
+    c.close()
+
+    db.index_files(full=False, db_path=db_path, files=[f_bank], root=root, spec=spec, embed_fn=embed_fn, verbose=False)
+    conn = db.open_db(db_path)
+    try:
+        row = conn.execute("SELECT start_line, end_line, tier FROM chunks").fetchone()
+        assert row == (1, 3, "bank")
+        got_v, hit = db.get_cached_query_embedding(conn, "v4 cached query", spec=spec, embed_fn=lambda xs: [np.array([0, 1, 0, 0], dtype=np.float32)])
+        assert hit and np.allclose(got_v, vec)
+    finally:
+        conn.close()
+
+
+def test_switching_memory_file_detects_tier_drift_without_reembedding(tmp_path):
+    root = tmp_path / "vault"
+    mem = root / "memory"
+    mem.mkdir(parents=True)
+    f_a = mem / "summary_a.md"
+    f_b = mem / "summary_b.md"
+    f_a.write_text("# A\nSummary A body.\n", encoding="utf-8")
+    f_b.write_text("# B\nSummary B body.\n", encoding="utf-8")
+
+    spec = _dummy_spec(4)
+    embed_fn, calls = _dummy_embed(4)
+    cfg_a = config.load_config(root=root, memory_file=f_a, cwd=tmp_path)
+    db.index_files(cfg=cfg_a, full=True, spec=spec, embed_fn=embed_fn, verbose=False)
+    calls_after_first = len(calls)
+
+    # Switch evergreen memory_file to already-indexed f_b without touching mtime/size
+    cfg_b = config.load_config(root=root, memory_file=f_b, cwd=tmp_path)
+    conn = db.open_db(cfg_b.db_path)
+    try:
+        st = db.inspect_staleness(conn, cfg=cfg_b)
+        assert set(st["stale_files"]) == {"memory/summary_a.md", "memory/summary_b.md"}
+    finally:
+        conn.close()
+
+    res = db.index_files(cfg=cfg_b, full=False, spec=spec, embed_fn=embed_fn, verbose=False)
+    assert res["new_chunks"] == 0 and len(calls) == calls_after_first
+    conn2 = db.open_db(cfg_b.db_path)
+    try:
+        tiers = dict(conn2.execute("SELECT path, tier FROM chunks").fetchall())
+        assert tiers == {"memory/summary_a.md": "other", "memory/summary_b.md": "evergreen"}
+    finally:
+        conn2.close()
 
 
 

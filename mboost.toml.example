@@ -8,8 +8,9 @@
 memory_dir = "./memory"
 # Optional top-level evergreen summary file (included if present; set "" to disable).
 memory_file = "./MEMORY.md"
-# Top-level subdirectories inside memory_dir to skip (merged with defaults).
-exclude_dirs = ["bank", "index", ".mboost", ".git"]
+# Top-level subdirectories inside memory_dir to skip during indexing/search (merged with defaults).
+# Note: `bank/` (Muse memory bank: world.md, experience.md, opinions.md) is indexed by default.
+exclude_dirs = ["index", ".mboost", ".git"]
 # Maximum characters per chunk (use 900-1000 for dense CJK notes with 512-token Transformer models).
 max_chunk_chars = 1200
 
@@ -28,3 +29,13 @@ data_dir = "./.mboost"
 model = "multilingual-e5-small"
 # Optional CPU thread count for ONNX Runtime (defaults to min(2, cpu_count)).
 # local_threads = 2
+# Half-life in days for soft recency decay on daily logs (evergreen/bank/entity tiers never decay).
+# recency_half_life_days = 60
+
+[lint]
+# Top-level subdirectories inside memory_dir skipped by `mboost lint` (prevents duplicate alerts from memory/bank/).
+exclude_dirs = ["bank"]
+# Context-file character budget for Muse standing context warnings (MEMORY.md, AGENTS.md, USER.md, SOUL.md).
+context_budget_chars = 6000
+# Warn when daily logs accumulate past this many days without a MEMORY.md / bank update.
+consolidation_lag_days = 7

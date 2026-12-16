@@ -26,13 +26,15 @@ mboost models --root examples/corpus
 #    (On first run, downloads the default ~129 MiB MIT ONNX model atomically with a 1-line stderr notice)
 mboost index --root examples/corpus
 
-# 4. Multilingual hybrid search, short EN terms, diacritics, CJK/Hangul, --explain, and pre-filters
+# 4. Multilingual hybrid search, tier/date filters, frontmatter aliases, --explain, and two-stage `get`
 mboost search "Go CI pipeline" --root examples/corpus
 mboost search "cafe munchen" --fts-only --root examples/corpus
 mboost search "北風クラウド 構成" --root examples/corpus
 mboost search "AI회의" --fts-only --root examples/corpus
+mboost search "アレックス" --tier entity --fts-only --root examples/corpus
 mboost search "Aurora release checklist" --explain --no-stale-check --root examples/corpus
-mboost search "Project Beacon" --since 2026-11-20 --path people/ --root examples/corpus
+mboost search "Project Beacon" --since 2026-11-20 --until 2026-12-31 --path people/ --max-per-file 2 --root examples/corpus
+mboost get "memory/people/alex-rivera.md#L7-L13" --section --root examples/corpus
 
 # 5. Run read-only freshness lint (convention-first by default; deterministic --today override)
 mboost lint --root examples/corpus
@@ -44,8 +46,11 @@ mboost lint --heuristics --root examples/corpus
 mboost lint-ack add memory/2026-11-25.md:5 --reason "Handled offline" --until 2026-12-31 --root examples/corpus
 mboost lint-ack list --root examples/corpus
 
-# 7. Inspect corpus, index freshness, dual FTS5 integrity, model cache, and acks
+# 7. Inspect corpus, index freshness, dual FTS5 integrity, model cache, acks, and Muse health
 mboost status --check-fts --json --root examples/corpus
+
+# 8. Optional: run zero-dependency stdio MCP server (keeps ONNX session warm across calls)
+mboost mcp --root examples/corpus
 ```
 
 > Both `mboost` (short primary command) and `muse-memory` are installed as console scripts. You can also run directly from a repository checkout via `python memory_boost.py ...` without installing.
@@ -63,7 +68,9 @@ your-workspace/
 │   ├── 2026-11-25.md         # Daily logs named YYYY-MM-DD.md (auto-dated)
 │   ├── 2026-11-29.md
 │   ├── 2026-12-02.md
-│   ├── people/               # Optional nested topic/contact notes
+│   ├── bank/                 # Optional Muse curated bank (world.md, experience.md, opinions.md)
+│   │   └── world.md          # Indexed for search by default; excluded from `lint` by default
+│   ├── people/               # Optional nested topic/contact notes (frontmatter aliases/summary indexed)
 │   │   └── alex-rivera.md
 │   └── ...                   # Any nested *.md files
 ├── mboost.toml               # Optional config file (see mboost.toml.example)
@@ -85,12 +92,16 @@ your-workspace/
 | Corpus root | `--root DIR` | `MBOOST_ROOT` | `[corpus] root` | Current working directory (`.`) |
 | Memory dir | `--memory-dir DIR` | `MBOOST_MEMORY_DIR` | `[corpus] memory_dir` | `<root>/memory` (or `<root>` in flat mode) |
 | Root summary | `--memory-file FILE` | `MBOOST_MEMORY_FILE` | `[corpus] memory_file` | `<root>/MEMORY.md` (if present; `""` disables) |
-| Exclusions | `--exclude DIR` | `MBOOST_EXCLUDE_DIRS` | `[corpus] exclude_dirs` | `["bank", "index", ".mboost", ".git"]` (merged) |
+| Exclusions (search) | `--exclude DIR` | `MBOOST_EXCLUDE_DIRS` | `[corpus] exclude_dirs` | `["index", ".mboost", ".git"]` (merged) |
+| Exclusions (lint) | `--include-bank` | `MBOOST_LINT_EXCLUDE_DIRS` | `[lint] exclude_dirs` | `["bank"]` |
+| Context budget | — | `MBOOST_CONTEXT_BUDGET_CHARS` | `[lint] context_budget_chars` | `6000` |
+| Consolidation lag | — | `MBOOST_CONSOLIDATION_LAG_DAYS` | `[lint] consolidation_lag_days` | `7` |
 | Max chunk chars | — | `MBOOST_MAX_CHUNK_CHARS` | `[corpus] max_chunk_chars` | `1200` |
 | Tool data dir | `--data-dir DIR` | `MBOOST_DATA_DIR` | `[storage] data_dir` | `<root>/.mboost` |
 | Model cache | — | `MBOOST_MODEL_CACHE` | `[storage] model_cache` | `<data_dir>/model-cache` |
 | Embedding model | `--model KEY` | `MBOOST_MODEL` | `[search] model` | `"multilingual-e5-small"` |
 | ONNX threads | — | `MBOOST_LOCAL_THREADS` | `[search] local_threads` | `min(2, cpu_count)` |
+| Recency half-life | `--no-recency` | `MBOOST_RECENCY_HALF_LIFE_DAYS` | `[search] recency_half_life_days` | `60` |
 
 See [`mboost.toml.example`](mboost.toml.example) for a commented template. Common config flags (`--root`, `--config`, `--model`, etc.) may be placed before or after the subcommand.
 
@@ -116,7 +127,7 @@ Run `mboost models` (or `mboost models --json`) to inspect all built-in presets,
 
 ## Hybrid Search Architecture
 
-### 1. Dual External-Content FTS5 + Script-Aware Routing (Schema v4)
+### 1. Dual External-Content FTS5 + Script-Aware Routing (Schema v5)
 
 Single-tokenizer FTS5 fails on either unspaced Asian scripts or Latin/European languages. `muse-memory` maintains **two external-content FTS5 virtual tables** backed by the single `chunks` table (zero duplicated text storage):
 
@@ -134,7 +145,10 @@ Single-tokenizer FTS5 fails on either unspaced Asian scripts or Latin/European l
   - Exact keyword matches keep full lexical priority, while weak/incidental lexical overlap yields cleanly to strong semantic paraphrase matches.
 - **Ranking diagnostics (`--explain`)**: Pass `mboost search "..." --explain` (or `--explain --json`) to inspect per-result `rrf`, `fts`, `vec`, `fts_weight`, `fts_bm25`, `fts_short_idf` (covering 1–2 char IDF and normalized fallback IDF when FTS5 misses), `fts_rank`, `vec_sim`, and `vec_rank`.
 - **Self-refreshing search**: `mboost search` probes corpus staleness with a lightweight `files` table check; when the index is behind, it refreshes the changed files incrementally under the index lock before ranking, so results never come silently from a stale index. Pass `--no-refresh` to keep the previous warn-only behavior, or `--no-stale-check` in tight agent loops to skip the per-query corpus `stat()` walk entirely.
-- **Metadata injection & pre-filters**: `[rel_path | H1 > H2 | YYYY-MM-DD]` is indexed in FTS `meta` and prepended to embedded text while keeping `chunks.text` raw. `--since` and `--path` pre-filter candidate IDs before FTS5 and pre-allocated NumPy dot-product scoring.
+- **Muse tiers, frontmatter metadata, and soft recency**: Every chunk is classified into a Muse tier (`evergreen`, `bank`, `entity`, `daily`, `other`) with exact `end_line` and `citation` (`path#Lstart-Lend`). YAML frontmatter (`summary`, `aliases`, `tags`, `role`) is stripped from body snippets and injected into `[rel_path | H1 > H2 | aliases/summary | YYYY-MM-DD]`. Curated tiers get a gentle boost (`--no-tier-boost` disables) and `daily` logs get a gentle recency decay (`--no-recency` disables). `--since`, `--until`, `--path`, `--tier`, and `--max-per-file` pre-filter or diversify results.
+- **Two-stage citation retrieval (`mboost get`)**: Follow up any search hit with `mboost get "path#Lstart-Lend" --section` (or `--context N` / `--heading "..."`). Strictly rejects path traversal, escaping symlinks, excluded dirs, and non-Markdown files.
+- **Muse health diagnostics (`status` / `lint`)**: Tracks standing context-file character budgets (`MEMORY.md`, `AGENTS.md`, `USER.md`, `SOUL.md` against `context_budget_chars`) and daily-to-curated consolidation lag without touching source files.
+- **Zero-dependency stdio MCP server (`mboost mcp`) & Muse integration**: Exposes read-only `memory_search`, `memory_get`, `memory_lint`, and `memory_status` over stdlib JSON-RPC 2.0 while reusing the warm in-process ONNX session. Drop-in templates live in `integrations/muse/` (`SKILL.md`, `AGENTS.snippet.md`, `mcp-config.example.json`).
 - **Query embedding cache (`embed_cache`)**: Repeated queries reuse cached normalized vectors inside `index.db` (preserved across `index --full` staged rebuilds for the same model).
 
 ---
@@ -228,7 +242,7 @@ Reload and enable the `mboost-index.timer` unit through your systemd user manage
 
 ## Limitations & Upgrading
 
-- **Upgrading from schema v2/v3 or switching models**: `mboost index` automatically detects schema version (v2/v3 → v4), missing pooling metadata, or model/dimension/pooling changes and executes an atomic staged full rebuild. `mboost search` prints a clear rebuild instruction until `mboost index` is run. Query cache rows (`embed_cache`) migrate automatically from schema v2 (mean-pooled) and pooling-marked v3 indexes, while unmarked v3 caches (whose original pooling cannot be verified) are invalidated and recomputed on demand.
+- **Upgrading from schema v2/v3/v4 or switching models**: `mboost index` automatically detects schema version (v2/v3/v4 → v5), missing pooling metadata, or model/dimension/pooling changes and executes an atomic staged full rebuild. `mboost search` prints a clear rebuild instruction until `mboost index` is run. Query cache rows (`embed_cache`) migrate automatically from schema v2 (mean-pooled) and pooling-marked v3 indexes, while unmarked v3 caches (whose original pooling cannot be verified) are invalidated and recomputed on demand.
 - **Chunk sizing (`max_chunk_chars`)**: Defaults to `1200` characters. For dense CJK or code-heavy corpora indexed with 512-token Transformer models (`multilingual-e5-small`, `ruri-v3-30m`), setting `max_chunk_chars = 900` (or `1000`) in `mboost.toml` avoids tail token truncation.
 - **Heuristics language coverage**: Default `mboost lint` (`mode=conventions`, `⏳ OPEN` / `✅ DONE`) is language-agnostic. Opt-in `--heuristics` covers English and Japanese pending/completion/stale wordings.
 - **Single-user local UTF-8 POSIX scope**: Designed for plain local filesystem paths on single-user machines (not remote SQLite URI/VFS paths or multi-tenant shared filesystems).

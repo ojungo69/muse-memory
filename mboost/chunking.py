@@ -30,6 +30,11 @@ _FM_TIERS = (
     ("updated", "updated_at", "last_updated", "lastmod", "modified", "modified_at"),
     ("created", "created_at"),
 )
+_FM_FRESHNESS_TIERS = (
+    ("updated", "updated_at", "last_updated", "lastmod", "modified", "modified_at"),
+    ("date",),
+    ("created", "created_at"),
+)
 _FM_KEYS = frozenset(k for tier in _FM_TIERS for k in tier)
 _TASK_HEADING_RES = (
     re.compile(r"^\[(?:\s*|[xX])\]\s+"),
@@ -97,10 +102,110 @@ def extract_chunk_date(
     )
 
 
-def format_chunk_meta(rel_path: str, heading_path: str = "", doc_date: str | None = None) -> str:
+def memory_dir_rel(cfg: config.AppConfig | None, *, root: Path | None = None) -> str | None:
+    """Return the configured memory_dir path normalized relative to corpus root ('' when equal to root)."""
+    if cfg is None or cfg.memory_dir is None:
+        return None
+    base = root if root is not None else cfg.root
+    md_real = Path(os.path.realpath(cfg.memory_dir))
+    base_real = Path(os.path.realpath(base))
+    if md_real.is_relative_to(base_real):
+        rel = md_real.relative_to(base_real).as_posix()
+        return "" if rel == "." else rel
+    return rel_display(cfg.memory_dir, root=base)
+
+
+def classify_tier(
+    rel_path: str,
+    *,
+    memory_file_rel: str | None = None,
+    memory_dir_rel: str | None = None,
+) -> str:
+    """Classify a corpus-relative POSIX path into a Muse memory tier."""
+    norm = rel_path.replace("\\", "/").strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if memory_file_rel:
+        mf = memory_file_rel.replace("\\", "/").strip()
+        while mf.startswith("./"):
+            mf = mf[2:]
+        if norm == mf:
+            return "evergreen"
+    if norm == "MEMORY.md":
+        return "evergreen"
+    parts = [p for p in norm.split("/") if p]
+    if memory_dir_rel is None:
+        dir_parts = ["memory"]
+    else:
+        md = memory_dir_rel.replace("\\", "/").strip().strip("/")
+        dir_parts = [p for p in md.split("/") if p and p != "."]
+    if dir_parts and len(parts) > len(dir_parts) and parts[: len(dir_parts)] == dir_parts:
+        sub = parts[len(dir_parts) :]
+    else:
+        sub = parts
+    if len(sub) >= 2 and sub[0] == "bank":
+        return "bank"
+    if len(sub) >= 2 and sub[0] in ("people", "groups", "projects"):
+        return "entity"
+    if parts and DAILY_FILE_RE.match(parts[-1]):
+        return "daily"
+    return "other"
+
+
+def format_citation(path: str, start_line: int, end_line: int | None = None) -> str:
+    """Format a Muse-compatible line citation (`path#Lstart` or `path#Lstart-Lend`)."""
+    if end_line is None or end_line <= start_line:
+        return f"{path}#L{start_line}"
+    return f"{path}#L{start_line}-L{end_line}"
+
+
+def _norm_str_list(val: object) -> list[str]:
+    items: list[str] = []
+    if isinstance(val, str):
+        raw_items = [x.strip() for x in val.split(",")] if "," in val else [val.strip()]
+    elif isinstance(val, (list, tuple)):
+        raw_items = [str(x).strip() for x in val if isinstance(x, (str, int, float)) and not isinstance(x, bool)]
+    else:
+        raw_items = []
+    seen: set[str] = set()
+    for it in raw_items:
+        if it and it not in seen:
+            seen.add(it)
+            items.append(it)
+    return items
+
+
+def format_frontmatter_summary(fm_meta: dict[str, object] | None) -> str:
+    if not fm_meta:
+        return ""
+    parts: list[str] = []
+    if title := fm_meta.get("title"):
+        parts.append(f"title: {title}")
+    if aliases := fm_meta.get("aliases"):
+        if isinstance(aliases, list) and aliases:
+            parts.append("aliases: " + ", ".join(str(a) for a in aliases))
+    if role := fm_meta.get("role"):
+        parts.append(f"role: {role}")
+    if tags := fm_meta.get("tags"):
+        if isinstance(tags, list) and tags:
+            parts.append("tags: " + ", ".join(str(t) for t in tags))
+    if summary := fm_meta.get("summary"):
+        parts.append(f"summary: {summary}")
+    return " | ".join(parts)
+
+
+def format_chunk_meta(
+    rel_path: str,
+    heading_path: str = "",
+    doc_date: str | None = None,
+    *,
+    fm_meta: dict[str, object] | None = None,
+) -> str:
     parts = [p for p in ((rel_path or "").strip(),) if p]
     if (hp := (heading_path or "").strip()) and hp != "(no heading)":
         parts.append(hp)
+    if fm_s := format_frontmatter_summary(fm_meta):
+        parts.append(fm_s)
     if dd := (doc_date or "").strip():
         parts.append(dd)
     return "[" + " | ".join(parts) + "]" if parts else ""
@@ -199,7 +304,7 @@ def frontmatter_end_line(lines: Sequence[str]) -> int:
     return _find_frontmatter(lines)[0]
 
 
-def extract_frontmatter_date(lines: Sequence[str]) -> str | None:
+def extract_frontmatter_date(lines: Sequence[str], *, prefer_updated: bool = False) -> str | None:
     fm_end, data = _find_frontmatter(lines)
     if fm_end <= 2 or not data:
         return None
@@ -211,7 +316,53 @@ def extract_frontmatter_date(lines: Sequence[str]) -> str | None:
             found.setdefault(key, []).append(val.date() if isinstance(val, datetime.datetime) else val)
         elif isinstance(val, str):
             found.setdefault(key, []).extend(d for d, _ in parse_dates(val, exclude_slugs=True))
-    return next((max(ds).isoformat() for tier in _FM_TIERS if (ds := [d for k in tier for d in found.get(k, ())])), None)
+    tiers = _FM_FRESHNESS_TIERS if prefer_updated else _FM_TIERS
+    return next((max(ds).isoformat() for tier in tiers if (ds := [d for k in tier for d in found.get(k, ())])), None)
+
+
+def extract_frontmatter_meta(lines: Sequence[str]) -> dict[str, object]:
+    """Extract structured searchable metadata (title, summary, role, aliases, tags) from YAML frontmatter."""
+    fm_end, data = _find_frontmatter(lines)
+    if fm_end <= 2 or not data:
+        return {}
+    lowered = {str(k).strip().lower(): v for k, v in data.items() if isinstance(k, str)}
+    out: dict[str, object] = {}
+    if isinstance(title_v := lowered.get("title"), str) and (ts := " ".join(title_v.split())):
+        out["title"] = ts
+    for key in ("summary", "description"):
+        val = lowered.get(key)
+        if isinstance(val, str) and (s := " ".join(val.split())):
+            out["summary"] = s
+            break
+    if isinstance(role_v := lowered.get("role"), str) and (rs := " ".join(role_v.split())):
+        out["role"] = rs
+    aliases: list[str] = []
+    for key in ("aliases", "alias", "aka"):
+        for a in _norm_str_list(lowered.get(key)):
+            if a not in aliases:
+                aliases.append(a)
+    if aliases:
+        out["aliases"] = aliases
+    tags: list[str] = []
+    for key in ("tags", "tag"):
+        for t in _norm_str_list(lowered.get(key)):
+            if t not in tags:
+                tags.append(t)
+    if tags:
+        out["tags"] = tags
+    return out
+
+
+def _is_escaping_default_anchor(anchor: Path, root: Path | None) -> bool:
+    """Return True if a symlink inside `root` points outside `root`'s real path."""
+    if root is None or not anchor.is_symlink():
+        return False
+    root_real = Path(os.path.realpath(root))
+    parent_real = Path(os.path.realpath(anchor.parent))
+    if not (parent_real == root_real or parent_real.is_relative_to(root_real)):
+        return False
+    target_real = Path(os.path.realpath(anchor))
+    return not (target_real == root_real or target_real.is_relative_to(root_real))
 
 
 def target_files(
@@ -221,21 +372,23 @@ def target_files(
     memory_dir: Path | None = None,
     excluded_dirs: set[str] | frozenset[str] | None = None,
 ) -> list[Path]:
-    """Return sorted Markdown files in the configured corpus (strictly read-only)."""
+    """Return sorted Markdown files in the configured corpus (strictly read-only, no symlink escape)."""
     if cfg is None and memory_file is None and memory_dir is None:
         cfg = config.load_config()
     mfile = memory_file if memory_file is not None else (cfg.memory_file if cfg is not None else None)
     mdir = memory_dir if memory_dir is not None else (cfg.memory_dir if cfg is not None else None)
     excl = excluded_dirs if excluded_dirs is not None else (cfg.excluded_dirs if cfg is not None else config.DEFAULT_EXCLUDED_DIRS)
+    root = cfg.root if cfg is not None else None
 
     files: list[Path] = []
     seen: set[Path] = set()
-    if mfile is not None and mfile.is_file():
+    if mfile is not None and not _is_escaping_default_anchor(mfile, root) and mfile.is_file():
         files.append(mfile)
         seen.add(mfile.resolve())
-    if mdir is None or not mdir.is_dir():
+    if mdir is None or _is_escaping_default_anchor(mdir, root) or not mdir.is_dir():
         return files
 
+    mdir_real = Path(os.path.realpath(mdir))
     found, stack = [], [(mdir, True)]
     while stack:
         cur, is_root = stack.pop()
@@ -255,6 +408,14 @@ def target_files(
                     stack.append((Path(e.path), False))
                 elif e.name.lower().endswith(".md"):
                     fp = Path(e.path)
+                    try:
+                        is_link = e.is_symlink()
+                    except OSError:
+                        continue
+                    if is_link:
+                        target_real = Path(os.path.realpath(fp))
+                        if not target_real.is_relative_to(mdir_real):
+                            continue
                     if fp.is_file():
                         res = fp.resolve()
                         if res not in seen:
@@ -318,18 +479,23 @@ def chunk_file(path: Path, max_chunk_chars: int = config.DEFAULT_MAX_CHUNK_CHARS
     lines = read_note_lines(path)
     fm_end = frontmatter_end_line(lines)
     fm_date = extract_frontmatter_date(lines[:fm_end]) if fm_end else None
+    fm_meta = extract_frontmatter_meta(lines[:fm_end]) if fm_end else {}
 
     sections: list[tuple[str, str, tuple[str, ...], int, list[str], bool]] = []
-    h, hp, h_titles, stack, start, buf, has_h, in_f, fc, fl = "(no heading)", "", (), [], 1, [], False, False, "", 0
+    h, hp, h_titles, stack, start, buf, has_h, in_f, fc, fl = (
+        "(no heading)", "", (), [], fm_end + 1, [], False, False, "", 0
+    )
     for i, line in enumerate(lines, start=1):
-        if i > fm_end and not in_f and (opened := match_fence_opener(line)):
+        if i <= fm_end:
+            continue
+        if not in_f and (opened := match_fence_opener(line)):
             in_f, (fc, fl) = True, opened
             buf.append(line)
-        elif i > fm_end and in_f:
+        elif in_f:
             if is_fence_closer(line, fc, fl):
                 in_f = False
             buf.append(line)
-        elif i > fm_end and (m := HEADING_RE.match(line)):
+        elif m := HEADING_RE.match(line):
             if buf:
                 sections.append((h, hp, h_titles, start, buf, has_h))
             level, title = len(m.group(1)), m.group(2).strip()
@@ -349,9 +515,8 @@ def chunk_file(path: Path, max_chunk_chars: int = config.DEFAULT_MAX_CHUNK_CHARS
         keep_h = shas and _is_task_heading(slines[0])
         if not nb or (shas and len(nb) == 1 and not keep_h):
             continue
-        in_fm = fm_end > 0 and sstart <= fm_end
 
-        def _emit(lno: int | None, txt: str, dtxt: str, fb: str | None) -> None:
+        def _emit(lno: int | None, end_lno: int | None, txt: str, dtxt: str, fb: str | None) -> None:
             if not txt.strip():
                 return
             if not keep_h and shas and lno == sstart and len(non_b := [ln for ln in txt.splitlines() if ln.strip()]) == 1 and HEADING_RE.match(non_b[0]):
@@ -360,41 +525,58 @@ def chunk_file(path: Path, max_chunk_chars: int = config.DEFAULT_MAX_CHUNK_CHARS
                 "heading": sh,
                 "heading_path": shp,
                 "start_line": lno,
+                "end_line": end_lno if end_lno is not None else lno,
                 "text": txt,
                 "doc_date": extract_chunk_date(path, shp, dtxt, doc_date_fallback=fb, heading_titles=stitles),
+                "fm_meta": fm_meta,
             })
 
-        units: list[tuple[int, str, str, str | None, bool]] = []
+        units: list[tuple[int, int, str, str, str | None, bool]] = []
         p_lines, p_start = [], None
         for off, ln in enumerate(slines + [""]):
             if ln.strip():
                 p_start = sstart + off if p_start is None else p_start
                 p_lines.append(ln)
             elif p_lines and p_start is not None:
+                p_end = p_start + len(p_lines) - 1
                 pt = "\n".join(p_lines)
                 if len(pt) <= max_chunk_chars:
-                    units.append((p_start, pt, "\n".join(x for o, x in enumerate(p_lines) if p_start + o > fm_end) if in_fm else pt, fm_date, False))
+                    units.append((p_start, p_end, pt, pt, fm_date, False))
                 else:
                     for o, x in enumerate(p_lines):
-                        lno, ld = p_start + o, ("" if (in_fm and p_start + o <= fm_end) else x)
+                        lno, ld = p_start + o, x
                         if len(x) <= max_chunk_chars:
-                            units.append((lno, x, ld, fm_date, False))
+                            units.append((lno, lno, x, ld, fm_date, False))
                         else:
                             lfb = max((d for d, _ in parse_dates(ld, exclude_slugs=True)), default=None)
                             lfb_s = lfb.isoformat() if lfb else fm_date
-                            units.extend((lno, pc, "" if (in_fm and lno <= fm_end) else pc, lfb_s, True) for pc in _split_long_line(x, max_chunk_chars))
+                            units.extend((lno, lno, pc, pc, lfb_s, True) for pc in _split_long_line(x, max_chunk_chars))
                 p_lines, p_start = [], None
 
-        ct, cd, cl, cfb = "", "", None, fm_date
-        for lno, txt, dtxt, fb, solo in units:
+        ct, cd, cl, ce, cfb = "", "", None, None, fm_date
+        for lno, end_lno, txt, dtxt, fb, solo in units:
             if solo or (ct and len(ct) + len(txt) + 1 > max_chunk_chars):
-                _emit(cl, ct, cd, cfb)
-                ct, cd, cl, cfb = "", "", None, fm_date
+                _emit(cl, ce, ct, cd, cfb)
+                ct, cd, cl, ce, cfb = "", "", None, None, fm_date
             if solo:
-                _emit(lno, txt, dtxt, fb)
+                _emit(lno, end_lno, txt, dtxt, fb)
             else:
-                cl, ct, cfb = (lno if cl is None else cl), (f"{ct}\n{txt}" if ct else txt), fb
+                cl = lno if cl is None else cl
+                ce = end_lno
+                ct, cfb = (f"{ct}\n{txt}" if ct else txt), fb
                 if dtxt:
                     cd = f"{cd}\n{dtxt}" if cd else dtxt
-        _emit(cl, ct, cd, cfb)
+        _emit(cl, ce, ct, cd, cfb)
+
+    if not chunks and fm_end > 0 and (fm_s := format_frontmatter_summary(fm_meta)):
+        title = str(fm_meta.get("title") or "(frontmatter)")
+        chunks.append({
+            "heading": title,
+            "heading_path": title if title != "(frontmatter)" else "",
+            "start_line": 1,
+            "end_line": fm_end,
+            "text": fm_s,
+            "doc_date": extract_path_date(path) or fm_date,
+            "fm_meta": fm_meta,
+        })
     return chunks

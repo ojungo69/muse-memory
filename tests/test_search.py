@@ -1,6 +1,7 @@
 """Offline tests for mboost.search (FTS5 trigram + 1-2 char IDF, RRF, filters, --fts-only)."""
 from __future__ import annotations
 
+import datetime
 import sqlite3
 import subprocess
 import sys
@@ -784,6 +785,95 @@ def test_literal_punctuation_matches_diacritics_and_compatibility_without_decoys
         cs_paths = {h["path"] for h in r_cs}
         assert {"memory/2026-12-03.md", "memory/2026-12-08.md"} <= cs_paths
         assert "memory/2026-12-09.md" not in cs_paths
+    finally:
+        conn.close()
+
+
+def test_tier_boost_daily_recency_decay_filters_and_frontmatter_aliases(tmp_path):
+    docs = {
+        "MEMORY.md": "# Evergreen\nAurora deployment policy.\n",
+        "memory/bank/world.md": "# Bank\nAurora deployment policy.\n",
+        "memory/people/alex.md": (
+            "---\nsummary: Technical writer\naliases: [アレックス]\ntags: [docs]\n---\n"
+            "# Alex\n## Notes\n- Reviews Aurora release checklists.\n"
+        ),
+        "memory/2025-01-01.md": "# Old Daily\nAurora deployment policy.\n",
+        "memory/2026-12-08.md": "# Recent Daily\nAurora deployment policy.\n",
+        "memory/2026-12-20.md": "# Future Daily\nAurora deployment policy.\n",
+        "memory/2026-12-05.md": "# Multi\n## S1\nAurora deployment policy.\n## S2\nAurora deployment policy.\n",
+    }
+    db_path, spec, _ = _setup_corpus(tmp_path, docs)
+    ref_today = datetime.date(2026, 12, 9)
+    conn = db.open_db(db_path)
+    try:
+        # 1. Tier boost elevates evergreen & bank above daily; evergreen never decays
+        hits = search.hybrid_search(
+            conn, "Aurora deployment policy", limit=10, fts_only=True, spec=spec, recency_today=ref_today, explain=True
+        )
+        by_path = {h["path"]: h for h in hits}
+        assert by_path["MEMORY.md"]["tier"] == "evergreen"
+        assert by_path["MEMORY.md"]["explain"]["tier_boost"] > 1.0
+        assert by_path["MEMORY.md"]["explain"]["recency_boost"] == 1.0
+        assert by_path["memory/bank/world.md"]["tier"] == "bank"
+        assert by_path["MEMORY.md"]["score"] > by_path["memory/2026-12-08.md"]["score"]
+        assert by_path["memory/bank/world.md"]["score"] > by_path["memory/2026-12-08.md"]["score"]
+
+        # 2. Daily-only soft recency decay favors recent daily over old daily; future date does not decay
+        assert by_path["memory/2026-12-08.md"]["score"] > by_path["memory/2025-01-01.md"]["score"]
+        assert by_path["memory/2025-01-01.md"]["explain"]["recency_boost"] < by_path["memory/2026-12-08.md"]["explain"]["recency_boost"]
+        assert by_path["memory/2026-12-20.md"]["explain"]["recency_boost"] == 1.0
+
+        # 3. recency=False disables decay
+        no_rec = search.hybrid_search(
+            conn, "Aurora deployment policy", limit=10, fts_only=True, spec=spec, recency=False, recency_today=ref_today, explain=True
+        )
+        assert all(h["explain"]["recency_boost"] == 1.0 for h in no_rec)
+
+        # 4. --until and --since date window + inverted window returns empty
+        window = search.hybrid_search(
+            conn, "Aurora deployment policy", limit=10, fts_only=True, spec=spec, since="2026-12-01", until="2026-12-10"
+        )
+        assert window and all("2026-12-01" <= (h["doc_date"] or "") <= "2026-12-10" for h in window)
+        assert search.hybrid_search(conn, "Aurora", fts_only=True, spec=spec, since="2026-12-10", until="2026-12-01") == []
+
+        # 5. --tier filter & invalid tier error
+        bank_only = search.hybrid_search(conn, "Aurora deployment policy", fts_only=True, spec=spec, tiers=["bank"])
+        assert [h["path"] for h in bank_only] == ["memory/bank/world.md"]
+        with pytest.raises(ValueError, match="Unsupported memory tier"):
+            search.hybrid_search(conn, "Aurora", fts_only=True, spec=spec, tiers=["bogus"])
+
+        # 6. --max-per-file caps hits from multi-chunk files
+        capped = search.hybrid_search(
+            conn, "Aurora deployment policy", limit=10, fts_only=True, spec=spec, path_filter="2026-12-05", max_per_file=1
+        )
+        assert len(capped) == 1
+        with pytest.raises(ValueError, match="max_per_file"):
+            search.hybrid_search(conn, "Aurora", fts_only=True, spec=spec, max_per_file=0)
+
+        # 7. Frontmatter alias search matches entity sub-section and emits #L citation
+        alias_hits = search.hybrid_search(conn, "アレックス", fts_only=True, spec=spec, explain=True)
+        assert alias_hits and alias_hits[0]["path"] == "memory/people/alex.md"
+        assert alias_hits[0]["tier"] == "entity"
+        assert alias_hits[0]["citation"].startswith("memory/people/alex.md#L")
+        assert alias_hits[0]["end_line"] >= alias_hits[0]["start_line"]
+        assert "raw_rrf" in alias_hits[0]["explain"] and "score" in alias_hits[0]["explain"]
+    finally:
+        conn.close()
+
+
+def test_max_per_file_widens_pool_when_one_file_saturates_initial_pool(tmp_path):
+    big_sections = "\n".join(
+        f"## Section {i:03d}\nAurora deployment policy detail {i} Aurora deployment policy.\n" for i in range(70)
+    )
+    docs = {
+        "memory/2026-12-08.md": f"# Big File\n{big_sections}",
+        "memory/2026-12-01.md": "# Small File\nAurora deployment policy brief note.\n",
+    }
+    db_path, spec, _ = _setup_corpus(tmp_path, docs)
+    conn = db.open_db(db_path)
+    try:
+        hits = search.hybrid_search(conn, "Aurora deployment policy", limit=2, fts_only=True, spec=spec, max_per_file=1)
+        assert {h["path"] for h in hits} == {"memory/2026-12-08.md", "memory/2026-12-01.md"}
     finally:
         conn.close()
 

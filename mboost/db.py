@@ -143,15 +143,17 @@ def require_current_schema(
         if allow_empty:
             return {}
         raise IndexSchemaError("Index DB is empty. Run `mboost index --full`.")
-    ccols = {r[1] for r in conn.execute("PRAGMA table_info(chunks)")} if "chunks" in tables else set()
-    req = {"id", "path", "heading", "heading_path", "doc_date", "start_line", "meta", "text", "embedding"}
-    if not req.issubset(ccols) or "index_meta" not in tables:
+    if "index_meta" not in tables or "chunks" not in tables:
         raise IndexSchemaError("Unsupported or legacy index schema detected. Run `mboost index --full` to rebuild.")
     meta = {str(k): str(v) for k, v in conn.execute("SELECT key, value FROM index_meta")}
     if meta.get("schema_version") != str(config.SCHEMA_VERSION):
         raise IndexSchemaError(
             f"Index schema version mismatch ({meta.get('schema_version')!r}). Run `mboost index --full` to rebuild."
         )
+    ccols = {r[1] for r in conn.execute("PRAGMA table_info(chunks)")}
+    req = {"id", "path", "heading", "heading_path", "doc_date", "start_line", "end_line", "tier", "meta", "text", "embedding"}
+    if not req.issubset(ccols):
+        raise IndexSchemaError("Unsupported or legacy index schema detected. Run `mboost index --full` to rebuild.")
     fcols = {r[1] for r in conn.execute("PRAGMA table_info(chunks_fts)")} if "chunks_fts" in tables else set()
     wcols = {r[1] for r in conn.execute("PRAGMA table_info(chunks_fts_words)")} if "chunks_fts_words" in tables else set()
     ncols = {r[1] for r in conn.execute("PRAGMA table_info(chunks_nfkc)")} if "chunks_nfkc" in tables else set()
@@ -193,9 +195,11 @@ def init_db(
         "CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, mtime REAL, size INTEGER);"
         "CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, path TEXT NOT NULL, heading TEXT NOT NULL,"
         " heading_path TEXT NOT NULL DEFAULT '', doc_date TEXT NOT NULL DEFAULT '', start_line INTEGER NOT NULL,"
+        " end_line INTEGER NOT NULL DEFAULT 0, tier TEXT NOT NULL DEFAULT 'other',"
         " meta TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, embedding BLOB NOT NULL);"
         "CREATE INDEX IF NOT EXISTS idx_chunks_path ON chunks(path);"
         "CREATE INDEX IF NOT EXISTS idx_chunks_doc_date ON chunks(doc_date);"
+        "CREATE INDEX IF NOT EXISTS idx_chunks_tier ON chunks(tier);"
         "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='trigram');"
         "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts_words USING fts5(meta, text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2');"
         "CREATE TABLE IF NOT EXISTS chunks_nfkc(chunk_id INTEGER PRIMARY KEY, meta_fold TEXT NOT NULL, text_fold TEXT NOT NULL);"
@@ -452,7 +456,17 @@ def index_files(
             if need_init:
                 init_db(conn, sp, full=full, preserve_journal_mode=existing_fs_db and stage_path is None)
 
+            memory_file_rel = (
+                chunking.rel_display(app_cfg.memory_file, root=display_root)
+                if (app_cfg is not None and app_cfg.memory_file is not None)
+                else None
+            )
+            mem_dir_rel = chunking.memory_dir_rel(app_cfg, root=display_root)
             known = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT path, mtime, size FROM files")}
+            known_tiers: dict[str, set[str]] = {}
+            if not full:
+                for p_row, t_row in conn.execute("SELECT DISTINCT path, tier FROM chunks"):
+                    known_tiers.setdefault(str(p_row), set()).add(str(t_row))
             for p in file_list:
                 rp = chunking.rel_display(p, root=display_root)
                 try:
@@ -460,7 +474,9 @@ def index_files(
                 except FileNotFoundError:
                     continue
                 current_paths.add(rp)
-                if full or known.get(rp) != (st.st_mtime, st.st_size):
+                exp_tier = chunking.classify_tier(rp, memory_file_rel=memory_file_rel, memory_dir_rel=mem_dir_rel)
+                tier_drifted = (rp in known_tiers) and (known_tiers[rp] != {exp_tier})
+                if full or known.get(rp) != (st.st_mtime, st.st_size) or tier_drifted:
                     todo.append((p, rp, st))
 
             for gone in sorted(set(known) - current_paths):
@@ -473,17 +489,21 @@ def index_files(
                     print(f"index: warning: keeping unverifiable path ({gone}): {exc}", file=sys.stderr)
                 else:
                     gone_paths.append(gone)
-
             prepared, miss_texts = [], {}
             for p, rp, st in todo:
+                tier = chunking.classify_tier(rp, memory_file_rel=memory_file_rel, memory_dir_rel=mem_dir_rel)
                 chs = []
                 for c in chunking.chunk_file(p, max_chunk_chars=chunk_limit):
-                    meta = chunking.format_chunk_meta(rp, c.get("heading_path", ""), c.get("doc_date"))
+                    meta = chunking.format_chunk_meta(
+                        rp, c.get("heading_path", ""), c.get("doc_date"), fm_meta=c.get("fm_meta")
+                    )
                     idx_txt = chunking.format_indexed_text(meta, c["text"])
                     chs.append({
                         **c,
                         "heading_path": c.get("heading_path", ""),
                         "doc_date": c.get("doc_date") or "",
+                        "end_line": int(c.get("end_line") or c["start_line"]),
+                        "tier": tier,
                         "meta": meta,
                         "indexed_text": idx_txt,
                         "digest": _sha256(idx_txt),
@@ -492,10 +512,10 @@ def index_files(
                     []
                     if full
                     else conn.execute(
-                        "SELECT id, heading, heading_path, doc_date, start_line, meta, text, embedding FROM chunks WHERE path=?", (rp,)
+                        "SELECT id, heading, heading_path, doc_date, start_line, end_line, tier, meta, text, embedding FROM chunks WHERE path=?", (rp,)
                     ).fetchall()
                 )
-                old_vecs = {_sha256(chunking.format_indexed_text(r[5] or "", r[6])): bytes(r[7]) for r in old_rows}
+                old_vecs = {_sha256(chunking.format_indexed_text(r[7] or "", r[8])): bytes(r[9]) for r in old_rows}
                 for c in chs:
                     if c["digest"] not in old_vecs:
                         miss_texts.setdefault(c["digest"], c["indexed_text"])
@@ -538,17 +558,21 @@ def index_files(
                 for rp, st, chs, old_vecs, old_rows in prepared:
                     keep: dict[tuple[str, str], list[tuple]] = {}
                     for r in old_rows:
-                        keep.setdefault((r[5] or "", r[6]), []).append(r)
+                        keep.setdefault((r[7] or "", r[8]), []).append(r)
                     for c in chs:
                         if same := keep.get((c["meta"], c["text"])):
                             r = same.pop(0)
-                            if (r[1], r[2], r[3], r[4]) != (c["heading"], c["heading_path"], c["doc_date"], c["start_line"]):
-                                updates.append((c["heading"], c["heading_path"], c["doc_date"], c["start_line"], r[0]))
+                            if (r[1], r[2], r[3], r[4], r[5], r[6]) != (
+                                c["heading"], c["heading_path"], c["doc_date"], c["start_line"], c["end_line"], c["tier"]
+                            ):
+                                updates.append((
+                                    c["heading"], c["heading_path"], c["doc_date"], c["start_line"], c["end_line"], c["tier"], r[0]
+                                ))
                         else:
                             inserts.append((rp, c, old_vecs))
                     for rows in keep.values():
                         for r in rows:
-                            fts_del.append((int(r[0]), r[5] or "", r[6]))
+                            fts_del.append((int(r[0]), r[7] or "", r[8]))
                             del_ids.append(int(r[0]))
                     file_rows.append((rp, st.st_mtime, st.st_size))
                     f_new = sum(1 for c in chs if c["digest"] not in old_vecs)
@@ -565,16 +589,16 @@ def index_files(
                         conn.execute("DELETE FROM chunks WHERE id=?", (cid,))
                     for gone in gone_paths:
                         conn.execute("DELETE FROM files WHERE path=?", (gone,))
-                    for heading, heading_path, doc_date, start_line, cid in updates:
+                    for heading, heading_path, doc_date, start_line, end_line, tier, cid in updates:
                         conn.execute(
-                            "UPDATE chunks SET heading=?, heading_path=?, doc_date=?, start_line=? WHERE id=?",
-                            (heading, heading_path, doc_date, start_line, cid),
+                            "UPDATE chunks SET heading=?, heading_path=?, doc_date=?, start_line=?, end_line=?, tier=? WHERE id=?",
+                            (heading, heading_path, doc_date, start_line, end_line, tier, cid),
                         )
                     for rp, c, old_vecs in inserts:
                         blob = old_vecs.get(c["digest"]) or new_blobs[c["digest"]]
                         cur = conn.execute(
-                            "INSERT INTO chunks(path, heading, heading_path, doc_date, start_line, meta, text, embedding) VALUES (?,?,?,?,?,?,?,?)",
-                            (rp, c["heading"], c["heading_path"], c["doc_date"], c["start_line"], c["meta"], c["text"], blob),
+                            "INSERT INTO chunks(path, heading, heading_path, doc_date, start_line, end_line, tier, meta, text, embedding) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            (rp, c["heading"], c["heading_path"], c["doc_date"], c["start_line"], c["end_line"], c["tier"], c["meta"], c["text"], blob),
                         )
                         conn.execute("INSERT INTO chunks_fts(rowid, meta, text) VALUES (?,?,?)", (cur.lastrowid, c["meta"], c["text"]))
                         conn.execute("INSERT INTO chunks_fts_words(rowid, meta, text) VALUES (?,?,?)", (cur.lastrowid, c["meta"], c["text"]))
@@ -705,7 +729,16 @@ def inspect_staleness(
     target_db = db_path if db_path is not None else (app_cfg.db_path if app_cfg is not None else Path("index.db"))
     display_root = root if root is not None else (app_cfg.root if app_cfg is not None else None)
     file_list = list(chunking.target_files(app_cfg) if files is None else files)
+    memory_file_rel = (
+        chunking.rel_display(app_cfg.memory_file, root=display_root)
+        if (app_cfg is not None and app_cfg.memory_file is not None)
+        else None
+    )
+    mem_dir_rel = chunking.memory_dir_rel(app_cfg, root=display_root)
     known = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT path, mtime, size FROM files")}
+    known_tiers: dict[str, set[str]] = {}
+    for p_row, t_row in conn.execute("SELECT DISTINCT path, tier FROM chunks"):
+        known_tiers.setdefault(str(p_row), set()).add(str(t_row))
     cur_paths, stale = set(), []
     for p in file_list:
         rp = chunking.rel_display(p, root=display_root)
@@ -714,7 +747,9 @@ def inspect_staleness(
         except FileNotFoundError:
             continue
         cur_paths.add(rp)
-        if known.get(rp) != (st.st_mtime, st.st_size):
+        exp_tier = chunking.classify_tier(rp, memory_file_rel=memory_file_rel, memory_dir_rel=mem_dir_rel)
+        tier_drifted = (rp in known_tiers) and (known_tiers[rp] != {exp_tier})
+        if known.get(rp) != (st.st_mtime, st.st_size) or tier_drifted:
             stale.append(rp)
     return {
         "exists": True,
