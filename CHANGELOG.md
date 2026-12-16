@@ -16,6 +16,8 @@
 - **Zero-dependency stdio MCP server (`mboost mcp`) & Muse templates**:
   - Added stdlib JSON-RPC 2.0 MCP server (`memory_search`, `memory_get`, `memory_lint`, `memory_status`) reusing the warm in-process ONNX session across queries.
   - Bundled `integrations/muse/` (`SKILL.md`, `AGENTS.snippet.md`, `mcp-config.example.json`).
+- **Runtime compatibility**:
+  - Added dual support for `tokenizers >= 1.0` (`CompiledTokenizer` + `Padding`/`Truncation`) alongside `tokenizers 0.20–0.22`.
 
 ## 0.2.1 (2026-12-11)
 

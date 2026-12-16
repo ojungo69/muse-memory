@@ -257,3 +257,42 @@ def test_get_embedder_caches_and_uses_app_config(tmp_path, monkeypatch):
     assert st["cache_dir"] == str(cfg.model_cache)
     assert not st["ok"]
 
+
+def test_local_embedder_supports_tokenizers_v1_compiled_api(tmp_path, monkeypatch):
+    import onnxruntime as ort
+    import tokenizers
+
+    seen_opts: list[tuple[object, object]] = []
+
+    class FakeCompiled:
+        def token_to_id(self, tok):
+            return 2 if tok == "[PAD]" else None
+
+        def encode_batch(self, batch, *, padding=None, truncation=None):
+            seen_opts.append((padding, truncation))
+            return [SimpleNamespace(ids=[1, len(t), 2], attention_mask=[1, 1, 0]) for t in batch]
+
+    class FakeBuilder:
+        def compile(self):
+            return FakeCompiled()
+
+    class FakeSession:
+        def get_inputs(self):
+            return [SimpleNamespace(name="input_ids"), SimpleNamespace(name="attention_mask")]
+
+        def run(self, _out, feed):
+            n = feed["input_ids"].shape[0]
+            arr = np.ones((n, 4), dtype=np.float32)
+            return [arr]
+
+    monkeypatch.setattr(tokenizers.Tokenizer, "from_file", staticmethod(lambda p: FakeBuilder()))
+    monkeypatch.setattr(tokenizers, "Padding", lambda **kw: ("PAD", kw), raising=False)
+    monkeypatch.setattr(tokenizers, "Truncation", lambda **kw: ("TRUNC", kw), raising=False)
+    monkeypatch.setattr(ort, "InferenceSession", lambda *a, **kw: FakeSession())
+
+    spec = config.ModelSpec("mv1", "example/mv1", "example/mv1", "m.onnx", "tok.json", dim=4, max_length=128)
+    emb = embeddings._LocalEmbedder(spec, tmp_path / "m.onnx", tmp_path / "tok.json", threads=1)
+    vecs = emb.encode(["hello", "world"])
+    assert len(vecs) == 2
+    assert seen_opts == [(("PAD", {"pad_id": 2, "pad_token": "[PAD]"}), ("TRUNC", {"max_length": 128}))]
+

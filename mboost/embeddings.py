@@ -6,15 +6,16 @@ import os
 import shutil
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, Any
 
 from . import config
 
 if TYPE_CHECKING:  # pragma: no cover
     import numpy as np
 
-_EMBEDDER_CACHE: dict[tuple[str, str, str, str, int], _LocalEmbedder] = {}
+_EMBEDDER_CACHE: dict[tuple[str, str, str, int, str, int], _LocalEmbedder] = {}
 
 
 def _resolve_cache_dir(cache_dir: Path | None, cfg: config.AppConfig | None) -> Path:
@@ -120,7 +121,7 @@ class _LocalEmbedder:
         if spec.pooling not in ("mean", "cls"):
             raise ValueError(f"Unsupported pooling mode: {spec.pooling!r} (expected 'mean' or 'cls')")
         import onnxruntime as ort
-        from tokenizers import Tokenizer
+        import tokenizers
 
         opts = ort.SessionOptions()
         opts.log_severity_level = 3
@@ -129,14 +130,33 @@ class _LocalEmbedder:
         self.spec = spec
         self.session = ort.InferenceSession(str(onnx_path), sess_options=opts, providers=["CPUExecutionProvider"])
         self.input_names = {i.name for i in self.session.get_inputs()}
-        self.tokenizer = Tokenizer.from_file(str(tok_path))
-        # encode_batch_fast (tokenizers >= 0.20) skips offset tracking, which embedding never uses (~2.5x faster).
-        self._encode_batch = getattr(self.tokenizer, "encode_batch_fast", self.tokenizer.encode_batch)
-        pad = self.tokenizer.token_to_id("<pad>")
-        pad = self.tokenizer.token_to_id("[PAD]") if pad is None else pad
-        self.tokenizer.enable_padding(pad_id=0 if pad is None else pad)
-        if spec.max_length and spec.max_length > 0:
-            self.tokenizer.enable_truncation(max_length=spec.max_length)
+        raw_tok: Any = tokenizers.Tokenizer.from_file(str(tok_path))
+        if hasattr(raw_tok, "enable_padding"):
+            # tokenizers < 1.0 (0.20-0.22): encode_batch_fast skips offset tracking (~2.5x faster).
+            self.tokenizer = raw_tok
+            self._encode_batch = getattr(self.tokenizer, "encode_batch_fast", self.tokenizer.encode_batch)
+            pad = self.tokenizer.token_to_id("<pad>")
+            pad = self.tokenizer.token_to_id("[PAD]") if pad is None else pad
+            self.tokenizer.enable_padding(pad_id=0 if pad is None else pad)
+            if spec.max_length and spec.max_length > 0:
+                self.tokenizer.enable_truncation(max_length=spec.max_length)
+        else:
+            # tokenizers >= 1.0: Tokenizer is a builder; compile() yields CompiledTokenizer.
+            compiled = raw_tok.compile()
+            self.tokenizer = compiled
+            pad = compiled.token_to_id("<pad>")
+            pad_tok = "<pad>"
+            if pad is None:
+                pad = compiled.token_to_id("[PAD]")
+                pad_tok = "[PAD]"
+            pad_opt = tokenizers.Padding(pad_id=0 if pad is None else pad, pad_token=pad_tok)
+            if spec.max_length and spec.max_length > 0:
+                trunc_opt = tokenizers.Truncation(max_length=spec.max_length)
+                self._encode_batch = lambda batch, _c=compiled, _p=pad_opt, _t=trunc_opt: _c.encode_batch(
+                    batch, padding=_p, truncation=_t
+                )
+            else:
+                self._encode_batch = lambda batch, _c=compiled, _p=pad_opt: _c.encode_batch(batch, padding=_p)
 
     def encode(self, texts: Sequence[str], prefix: str = "") -> list["np.ndarray"]:
         import numpy as np
