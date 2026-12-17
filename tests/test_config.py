@@ -188,6 +188,7 @@ def test_model_specs_switching_and_validation(monkeypatch):
         "static-embedding-japanese",
         "static-embedding-japanese-1024",
         "ruri-v3-30m",
+        "embeddinggemma-300m",
     ]
 
     default_spec = config.active_model_spec()

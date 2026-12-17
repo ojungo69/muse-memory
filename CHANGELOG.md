@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 (2026-12-17)
+
+- **New embedding model preset: `embeddinggemma-300m`** (`google/embeddinggemma-300m` via `onnx-community/embeddinggemma-300m-ONNX`, 768d, 100+ languages, retrieval-tuned):
+  - Uses the model's built-in `sentence_embedding` output (pooling + dense projections) via the new `pooling = "sentence"` mode, with the official retrieval prefixes (`task: search result | query: ` / `title: none | text: `). A graph without that output fails loudly instead of silently falling back to mean pooling.
+  - `ModelSpec` gained `onnx_data_file` for external-weights sidecars (`.onnx_data`), downloaded alongside the ONNX graph and counted as a required file in cache health checks, and `revision` for pinning Hugging Face downloads to a fixed revision so multi-file downloads cannot mix revisions.
+  - Quality on a real-world Muse memory corpus (frozen 34-query holdout, both systems freshly indexed): MRR@10 0.872 / Hit@1 29 vs. 0.860 / 28 for the previous production configuration — equal or slightly better.
+
 ## 0.3.0 (2026-12-16)
 
 - **Muse native memory layout support (schema v5)**:

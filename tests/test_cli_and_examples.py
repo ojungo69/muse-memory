@@ -415,7 +415,7 @@ def test_cli_models_explain_no_stale_check_and_lint_today(tmp_path, monkeypatch,
     assert mod_json["default_model"] == "multilingual-e5-small"
     assert mod_json["active_model"] == "multilingual-e5-small"
     keys = [m["key"] for m in mod_json["models"]]
-    assert keys == ["multilingual-e5-small", "static-multilingual", "static-embedding-japanese", "static-embedding-japanese-1024", "ruri-v3-30m"]
+    assert keys == ["multilingual-e5-small", "static-multilingual", "static-embedding-japanese", "static-embedding-japanese-1024", "ruri-v3-30m", "embeddinggemma-300m"]
     assert all(m["cached"] is False for m in mod_json["models"])
 
     # Plant cached files for default model and verify text output reflects cached status

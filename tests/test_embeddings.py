@@ -228,6 +228,105 @@ def test_local_embedder_matryoshka_mean_pooling_and_order_restore(tmp_path, monk
         embeddings._LocalEmbedder(spec_bad, tmp_path / "m.onnx", tmp_path / "tok.json", threads=2)
 
 
+def test_embeddinggemma_spec_matches_production_definition():
+    spec = config.active_model_spec("embeddinggemma-300m")
+    assert spec.name == "google/embeddinggemma-300m"
+    assert spec.repo_id == "onnx-community/embeddinggemma-300m-ONNX"
+    assert spec.onnx_file == "onnx/model_quantized.onnx"
+    assert spec.tokenizer_file == "tokenizer.json"
+    assert spec.dim == 768
+    assert spec.query_prefix == "task: search result | query: "
+    assert spec.passage_prefix == "title: none | text: "
+    assert spec.pooling == "sentence"
+    assert spec.onnx_data_file == "onnx/model_quantized.onnx_data"
+    assert spec.revision == "5090578d9565bb06545b4552f76e6bc2c93e4a66"
+    assert config.active_model_spec("google/embeddinggemma-300m").key == "embeddinggemma-300m"
+
+
+def test_ensure_model_files_downloads_sidecar_with_pinned_revision(tmp_path, monkeypatch):
+    spec = config.active_model_spec("embeddinggemma-300m")
+    calls: list[tuple[str, str, dict]] = []
+
+    def fake_dl(repo_id, filename, local_dir, **kwargs):
+        calls.append((repo_id, filename, kwargs))
+        dst = Path(local_dir) / Path(filename).name
+        dst.write_bytes(b'{"ok":true}' if filename.endswith(".json") else b"model-bytes")
+        return str(dst)
+
+    import huggingface_hub
+    import tokenizers
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_dl)
+    monkeypatch.setattr(tokenizers.Tokenizer, "from_file", staticmethod(lambda p: object()))
+
+    # Cache health counts the sidecar as a required third file.
+    st_missing = embeddings.inspect_model_cache(spec, cache_dir=tmp_path)
+    assert len(st_missing["missing"]) == 3
+
+    onnx_p, tok_p = embeddings.ensure_model_files(spec, cache_dir=tmp_path)
+    assert [c[1] for c in calls] == [spec.onnx_file, spec.tokenizer_file, spec.onnx_data_file]
+    assert all(c[2] == {"revision": spec.revision} for c in calls)
+    sidecar = onnx_p.with_name(onnx_p.name + "_data")
+    assert sidecar.is_file() and tok_p.is_file()
+    assert embeddings.inspect_model_cache(spec, cache_dir=tmp_path)["ok"]
+
+    # Second call is fully cached: no further downloads.
+    embeddings.ensure_model_files(spec, cache_dir=tmp_path)
+    assert len(calls) == 3
+
+
+def test_local_embedder_sentence_pooling_uses_named_output(tmp_path, monkeypatch):
+    import onnxruntime as ort
+    import tokenizers
+
+    class FakeTokenizer:
+        def token_to_id(self, tok):
+            return 1 if tok == "<pad>" else None
+
+        def enable_padding(self, pad_id=0):
+            self.pad_id = pad_id
+
+        def enable_truncation(self, max_length=512):
+            self.max_length = max_length
+
+        def encode_batch(self, batch):
+            return [SimpleNamespace(ids=[1, len(t), 2], attention_mask=[1, 1, 0]) for t in batch]
+
+    class FakeSessionSentence:
+        def get_inputs(self):
+            return [SimpleNamespace(name="input_ids"), SimpleNamespace(name="attention_mask")]
+
+        def get_outputs(self):
+            return [SimpleNamespace(name="last_hidden_state"), SimpleNamespace(name="sentence_embedding")]
+
+        def run(self, out, feed):
+            n = feed["input_ids"].shape[0]
+            if out == ["sentence_embedding"]:
+                arr = np.zeros((n, 4), dtype=np.float32)
+                arr[:, 0], arr[:, 1] = 3.0, 4.0  # normalizes to [0.6, 0.8, 0, 0]
+                return [arr]
+            # Mean-pooling last_hidden_state would give a different vector.
+            return [np.ones((n, 3, 4), dtype=np.float32)]
+
+    monkeypatch.setattr(tokenizers.Tokenizer, "from_file", staticmethod(lambda p: FakeTokenizer()))
+    monkeypatch.setattr(ort, "InferenceSession", lambda *a, **kw: FakeSessionSentence())
+
+    spec = config.ModelSpec(
+        "sent-demo", "example/sent", "example/sent", "m.onnx", "tok.json", dim=4, pooling="sentence"
+    )
+    emb = embeddings._LocalEmbedder(spec, tmp_path / "m.onnx", tmp_path / "tok.json", threads=1)
+    v = emb.encode(["hello"])[0]
+    assert np.allclose(v, [0.6, 0.8, 0.0, 0.0], atol=1e-5)
+
+    class FakeSessionNoSentence(FakeSessionSentence):
+        def get_outputs(self):
+            return [SimpleNamespace(name="last_hidden_state")]
+
+    monkeypatch.setattr(ort, "InferenceSession", lambda *a, **kw: FakeSessionNoSentence())
+    with pytest.raises(ValueError, match="sentence_embedding"):
+        embeddings._LocalEmbedder(spec, tmp_path / "m.onnx", tmp_path / "tok.json", threads=1)
+
+
 def test_get_embedder_caches_and_uses_app_config(tmp_path, monkeypatch):
     created: list[tuple[str, str, int]] = []
 

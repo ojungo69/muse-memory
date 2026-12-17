@@ -54,6 +54,11 @@ class ModelSpec:
     # Specs that share one downloaded model (e.g. the same ONNX truncated to a
     # different dim) point cache_dir_name at the sibling spec's key.
     cache_dir_name: str = ""
+    # External-weights sidecar (e.g. "onnx/model_quantized.onnx_data") when the
+    # ONNX graph stores its weights in a separate file; downloaded alongside.
+    onnx_data_file: str = ""
+    # Pinned HF revision so multi-file downloads cannot mix revisions; "" = repo default branch.
+    revision: str = ""
 
 
 def select_static_onnx_variant() -> str:
@@ -144,6 +149,24 @@ def get_model_specs() -> dict[str, ModelSpec]:
             languages="JA (deep paraphrase)",
             approx_size_mb=42,
             license="Apache-2.0",
+        ),
+        "embeddinggemma-300m": ModelSpec(
+            "embeddinggemma-300m",
+            "google/embeddinggemma-300m",
+            "onnx-community/embeddinggemma-300m-ONNX",
+            "onnx/model_quantized.onnx",
+            "tokenizer.json",
+            dim=768,
+            max_length=512,
+            query_prefix="task: search result | query: ",
+            passage_prefix="title: none | text: ",
+            batch_size=32,
+            pooling="sentence",
+            languages="100+ languages (retrieval-tuned)",
+            approx_size_mb=330,
+            license="Gemma",
+            onnx_data_file="onnx/model_quantized.onnx_data",
+            revision="5090578d9565bb06545b4552f76e6bc2c93e4a66",
         ),
     }
 

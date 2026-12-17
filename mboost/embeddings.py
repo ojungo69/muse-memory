@@ -53,7 +53,9 @@ def ensure_model_files(
     spec: config.ModelSpec, cache_dir: Path | None = None, *, cfg: config.AppConfig | None = None
 ) -> tuple[Path, Path]:
     mdir, onnx_path, tok_path = model_cache_paths(spec, cache_dir, cfg=cfg)
-    if all(p.is_file() and p.stat().st_size > 0 for p in (onnx_path, tok_path)):
+    data_path = onnx_path.with_name(onnx_path.name + "_data") if spec.onnx_data_file else None
+    required = [p for p in (onnx_path, tok_path, data_path) if p is not None]
+    if all(p.is_file() and p.stat().st_size > 0 for p in required):
         return onnx_path, tok_path
     from huggingface_hub import hf_hub_download
 
@@ -64,12 +66,18 @@ def ensure_model_files(
         flush=True,
     )
     mdir.mkdir(parents=True, exist_ok=True)
-    for remote, dst in ((spec.onnx_file, onnx_path), (spec.tokenizer_file, tok_path)):
+    downloads = [(spec.onnx_file, onnx_path), (spec.tokenizer_file, tok_path)]
+    if data_path is not None:
+        downloads.append((spec.onnx_data_file, data_path))
+    # Only pass revision when the spec pins one, so unpinned downloads keep the
+    # plain call shape (and its long-standing behavior).
+    rev_kwargs = {"revision": spec.revision} if spec.revision else {}
+    for remote, dst in downloads:
         if dst.is_file() and dst.stat().st_size > 0:
             continue
         tmp_dir = Path(tempfile.mkdtemp(dir=str(mdir), prefix=".dl-"))
         try:
-            dl = Path(hf_hub_download(repo_id=spec.repo_id, filename=remote, local_dir=str(tmp_dir)))
+            dl = Path(hf_hub_download(repo_id=spec.repo_id, filename=remote, local_dir=str(tmp_dir), **rev_kwargs))
             if not dl.is_file() or dl.stat().st_size <= 0:
                 raise RuntimeError(f"Downloaded model file is empty: {remote}")
             if dst.name == "tokenizer.json":
@@ -88,7 +96,10 @@ def inspect_model_cache(
     sp = _resolve_spec(spec, cfg)
     root = _resolve_cache_dir(cache_dir, cfg)
     mdir, onnx_path, tok_path = model_cache_paths(sp, root)
-    missing = [p.name for p in (onnx_path, tok_path) if not (p.is_file() and p.stat().st_size > 0)]
+    watched = [onnx_path, tok_path]
+    if sp.onnx_data_file:
+        watched.append(onnx_path.with_name(onnx_path.name + "_data"))
+    missing = [p.name for p in watched if not (p.is_file() and p.stat().st_size > 0)]
     residue, total_bytes = [], 0
     if root.is_dir():
         for dp_s, dnames, fnames in os.walk(root):
@@ -118,8 +129,8 @@ def inspect_model_cache(
 
 class _LocalEmbedder:
     def __init__(self, spec: config.ModelSpec, onnx_path: Path, tok_path: Path, threads: int) -> None:
-        if spec.pooling not in ("mean", "cls"):
-            raise ValueError(f"Unsupported pooling mode: {spec.pooling!r} (expected 'mean' or 'cls')")
+        if spec.pooling not in ("mean", "cls", "sentence"):
+            raise ValueError(f"Unsupported pooling mode: {spec.pooling!r} (expected 'mean', 'cls' or 'sentence')")
         import onnxruntime as ort
         import tokenizers
 
@@ -130,6 +141,21 @@ class _LocalEmbedder:
         self.spec = spec
         self.session = ort.InferenceSession(str(onnx_path), sess_options=opts, providers=["CPUExecutionProvider"])
         self.input_names = {i.name for i in self.session.get_inputs()}
+        # Sentence-transformers exports (e.g. EmbeddingGemma) carry a ready-made
+        # `sentence_embedding` output (pooling + dense projections). pooling="sentence"
+        # selects that output instead of pooling `last_hidden_state`, which would skip
+        # the projections. Fail loudly when the graph does not expose it: silently
+        # falling back to mean pooling would quietly wreck retrieval quality.
+        self._sentence_output: str | None = None
+        if spec.pooling == "sentence":
+            get_outputs = getattr(self.session, "get_outputs", None)
+            output_names = {o.name for o in get_outputs()} if get_outputs is not None else set()
+            if "sentence_embedding" not in output_names:
+                raise ValueError(
+                    f"Model {spec.key!r} sets pooling='sentence' but the ONNX graph has no "
+                    f"'sentence_embedding' output (exposes: {sorted(output_names) or 'unknown'})"
+                )
+            self._sentence_output = "sentence_embedding"
         raw_tok: Any = tokenizers.Tokenizer.from_file(str(tok_path))
         if hasattr(raw_tok, "enable_padding"):
             # tokenizers < 1.0 (0.20-0.22): encode_batch_fast skips offset tracking (~2.5x faster).
@@ -178,7 +204,10 @@ class _LocalEmbedder:
                 feed["attention_mask"] = mask
             if "token_type_ids" in self.input_names:
                 feed["token_type_ids"] = np.zeros_like(ids, dtype=np.int64)
-            raw = np.asarray(self.session.run(None, feed)[0], dtype=np.float32)
+            if self._sentence_output:
+                raw = np.asarray(self.session.run([self._sentence_output], feed)[0], dtype=np.float32)
+            else:
+                raw = np.asarray(self.session.run(None, feed)[0], dtype=np.float32)
             if raw.ndim == 3:
                 if self.spec.pooling == "cls":
                     raw = raw[:, 0, :]
@@ -206,7 +235,7 @@ def get_embedder(
     nt = threads if threads is not None else (cfg.local_threads if cfg is not None else config.local_threads())
     model_dir, _, _ = model_cache_paths(sp, root)
     # Key on the resolved model directory (honors cache_dir_name), not just the cache root.
-    key = (sp.key, sp.onnx_file, sp.pooling, sp.dim, str(model_dir), nt)
+    key = (sp.key, sp.onnx_file, sp.pooling, sp.dim, sp.onnx_data_file, str(model_dir), nt)
     if (emb := _EMBEDDER_CACHE.get(key)) is None:
         emb = _LocalEmbedder(sp, *ensure_model_files(sp, cache_dir=root), nt)
         _EMBEDDER_CACHE[key] = emb
