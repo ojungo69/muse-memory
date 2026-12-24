@@ -1,0 +1,48 @@
+[package]
+name = "muse-memory"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Single-binary, read-only companion for Meta Muse and Markdown memories: multilingual hybrid search (dual FTS5 + local ONNX), memory doctor, and MCP server."
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/ojungo69/muse-memory"
+keywords = ["markdown", "search", "mcp", "memory", "sqlite"]
+categories = ["command-line-utilities", "text-processing"]
+
+[lib]
+name = "mboost"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mboost"
+path = "src/main.rs"
+
+[[bin]]
+name = "muse-memory"
+path = "src/bin/muse-memory.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive", "env"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "copy-dylibs", "api-31"] }
+regex = "1"
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokenizers = { version = "1", default-features = false, features = ["serialize", "normalizers", "unigram", "bpe", "wordpiece", "wordlevel", "unicode-scripts", "regex", "convert", "parallelism"] }
+toml = "1"
+unicode-general-category = "1"
+unicode-normalization = "0.1"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3
