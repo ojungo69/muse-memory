@@ -279,7 +279,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.42/mcp-publisher_linux_amd64.tar.gz" | tar -xz mcp-publisher
+          MCP_PUB_ARCHIVE="mcp-publisher_linux_amd64.tar.gz"
+          MCP_PUB_SHA256="f4d61a0bff64fb829bb9be5baaa09e9d1fa3f63ada3f25d2017ce3a4109ba694"
+          curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.42/${MCP_PUB_ARCHIVE}" -o "${MCP_PUB_ARCHIVE}"
+          printf '%s  %s\n' "${MCP_PUB_SHA256}" "${MCP_PUB_ARCHIVE}" | sha256sum -c -
+          tar -xzf "${MCP_PUB_ARCHIVE}" mcp-publisher
+          rm -f "${MCP_PUB_ARCHIVE}"
           chmod +x mcp-publisher
 
       - name: Validate server.json

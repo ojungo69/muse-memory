@@ -63,7 +63,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "recency": {"type": "boolean", "default": true, "description": "Apply gentle recency decay to daily logs."},
                     "tier_boost": {"type": "boolean", "default": true, "description": "Apply gentle priority boost to curated tiers."},
                     "explain": {"type": "boolean", "default": false, "description": "Include per-result score breakdown."},
-                    "refresh": {"type": "boolean", "default": true, "description": "Auto-refresh stale files incrementally before searching."},
+                    "refresh": {"type": "boolean", "default": true, "description": "Auto-refresh stale files incrementally before searching, and initialize a missing local index on first search when fts_only is false."},
                     "redact": {"type": "boolean", "default": true, "description": "Redact detected secrets in returned snippets (default: true)."},
                 },
                 "required": ["query"],
@@ -374,38 +374,58 @@ impl<'a> McpServer<'a> {
         search::norm_tiers(&tiers)?;
 
         let db_path = self.cfg.db_path();
+        let mut refreshed = false;
+        let mut stale_notice = None;
         if !db_path.exists() {
-            return Err(Error::NotFound(format!(
-                "Index not found ({}). Run `mboost index` first.",
-                db_path.display()
-            )));
+            if !refresh || fts_only {
+                return Err(Error::NotFound(format!(
+                    "Index not found ({}). Run `mboost index` or call `memory_search` with `refresh: true` and `fts_only: false` to initialize it.",
+                    db_path.display()
+                )));
+            }
+            if !self.cfg.root.is_dir() {
+                return Err(Error::NotFound(format!(
+                    "Corpus root not found ({}).",
+                    self.cfg.root.display()
+                )));
+            }
+            db::index_files(&IndexOptions {
+                cfg: self.cfg,
+                full: false,
+                verbose: false,
+                refresh_only: false,
+                embed_fn: self.embed_fn,
+            })?;
+            refreshed = true;
         }
 
         let spec = self.cfg.model_spec()?;
         let mut conn = db::open_db(&db_path, false)?;
         db::defer_checkpoints(&conn);
 
-        let (is_stale, mut stale_notice) = db::read_snapshot(&conn, || {
-            db::require_current_schema(&conn, Some(&spec), !fts_only, false)?;
-            let st = db::inspect_staleness(&conn, self.cfg)?;
-            let notice = db::format_staleness_notice(&db_path, &st);
-            Ok((st.is_stale(), notice))
-        })?;
-
-        let mut refreshed = false;
-        if is_stale && refresh && !fts_only {
-            drop(conn);
-            db::index_files(&IndexOptions {
-                cfg: self.cfg,
-                full: false,
-                verbose: false,
-                refresh_only: true,
-                embed_fn: self.embed_fn,
+        if !refreshed {
+            let (is_stale, notice) = db::read_snapshot(&conn, || {
+                db::require_current_schema(&conn, Some(&spec), !fts_only, false)?;
+                let st = db::inspect_staleness(&conn, self.cfg)?;
+                let notice = db::format_staleness_notice(&db_path, &st);
+                Ok((st.is_stale(), notice))
             })?;
-            refreshed = true;
-            stale_notice = None;
-            conn = db::open_db(&db_path, false)?;
-            db::defer_checkpoints(&conn);
+            stale_notice = notice;
+
+            if is_stale && refresh && !fts_only {
+                drop(conn);
+                db::index_files(&IndexOptions {
+                    cfg: self.cfg,
+                    full: false,
+                    verbose: false,
+                    refresh_only: true,
+                    embed_fn: self.embed_fn,
+                })?;
+                refreshed = true;
+                stale_notice = None;
+                conn = db::open_db(&db_path, false)?;
+                db::defer_checkpoints(&conn);
+            }
         }
 
         let opts = SearchOptions {

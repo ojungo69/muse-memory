@@ -5,7 +5,8 @@
 - **Official MCP Registry & MCPB bundles**:
   - Added `.mcpb` desktop extension bundles (manifest v0.4) alongside `.tar.gz` archives for `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`, verified in `SHA256SUMS.txt`.
   - Added `server.json` (Official MCP Registry manifest) and `glama.json` (Glama ownership manifest).
-  - Updated `release.yml` to publish `io.github.ojungo69/muse-memory` to the Official MCP Registry via pinned `mcp-publisher v1.8.42` and GitHub OIDC.
+  - Updated `release.yml` to publish `io.github.ojungo69/muse-memory` to the Official MCP Registry via SHA-256-verified pinned `mcp-publisher v1.8.42` and GitHub OIDC.
+  - Enabled first-search auto-initialization in MCP `memory_search` (`refresh: true`, `fts_only: false`) so fresh MCP/MCPB workspaces build `.mboost/index.db` automatically without requiring `mboost` on `PATH` (missing roots, `refresh: false`, and `fts_only: true` still fail without creating `.mboost/`).
 
 ## 1.0.0 (2026-12-25)
 
