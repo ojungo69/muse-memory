@@ -64,8 +64,9 @@ jobs:
           cp "target/${TARGET}/release/mboost" "${STAGE_DIR}/mboost"
           cp "target/${TARGET}/release/muse-memory" "${STAGE_DIR}/muse-memory"
           chmod +x "${STAGE_DIR}/mboost" "${STAGE_DIR}/muse-memory"
-          cp README.md README.ja.md LICENSE "${STAGE_DIR}/"
+          cp README.md README.ja.md LICENSE mboost.toml.example "${STAGE_DIR}/"
           cp -R integrations "${STAGE_DIR}/integrations"
+          cp -R assets "${STAGE_DIR}/assets"
 
           tar -czf "dist/${ARCHIVE}" -C dist "${PKG}"
           (
