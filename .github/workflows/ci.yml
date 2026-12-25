@@ -38,3 +38,44 @@ jobs:
 
       - name: Run tests
         run: cargo test
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build Docker image
+        run: docker build -t muse-memory:ci .
+
+      - name: Smoke-test MCP stdio introspection in container
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+
+          reqs = [
+              {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "ci", "version": "1.0"}}},
+              {"jsonrpc": "2.0", "method": "notifications/initialized"},
+              {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+              {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "memory_status", "arguments": {}}},
+              {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "memory_graph", "arguments": {"depth": 1}}},
+              {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "memory_search", "arguments": {"query": "北風クラウド", "fts_only": True, "limit": 3}}},
+          ]
+          payload = "\n".join(json.dumps(r) for r in reqs) + "\n"
+          proc = subprocess.run(
+              ["docker", "run", "--rm", "-i", "muse-memory:ci"],
+              input=payload,
+              text=True,
+              capture_output=True,
+              timeout=30,
+              check=True,
+          )
+          lines = [line for line in proc.stdout.splitlines() if line.strip()]
+          msgs = {m["id"]: m for m in (json.loads(l) for l in lines) if "id" in m}
+          assert 1 in msgs and "result" in msgs[1], f"bad initialize: {msgs.get(1)}"
+          tools = [t["name"] for t in msgs[2]["result"]["tools"]]
+          assert len(tools) == 6 and "memory_graph" in tools, f"unexpected tools: {tools}"
+          for rid in (3, 4, 5):
+              res = msgs[rid]["result"]
+              assert not res.get("isError"), f"tool call {rid} failed: {res}"
+          print("Docker MCP smoke OK:", tools)
+          PY
