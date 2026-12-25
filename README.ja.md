@@ -6,6 +6,8 @@
 
 # muse-memory
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ojungo69-muse-memory-d1c1b8fc/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ojungo69-muse-memory-d1c1b8fc)
+
 **Meta Muse と Markdown 長期メモリ向けの、高速な単一バイナリ Rust コンパニオン。**  
 読み取り専用・多言語ハイブリッド検索（デュアル FTS5 ＋ 静的リンク ONNX）・6 カテゴリ総合ドクター・既定オンの機密マスク・ゼロ依存 MCP サーバー。
 
