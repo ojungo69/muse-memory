@@ -38,7 +38,7 @@
 
 ## インストール（単一バイナリ — Python・venv・デーモン不要）
 
-ビルド済み配布ターゲット: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`（ONNX Runtime 静的リンク済み。Apple Silicon で約 27.6 MB の単一バイナリ）。
+ビルド済み配布ターゲット: `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`（ONNX Runtime 静的リンク済み。Apple Silicon で約 27.6 MB の単一バイナリ）。
 
 ```sh
 # 1. ~/.local/bin へ mboost と muse-memory を導入（SHA-256 検証付き・sudo 不要）
@@ -216,7 +216,7 @@ $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 
 - `mboost doctor` の重複検出は現在、ONNX 不要の文字 3-gram Jaccard（`>= 0.8`、上限 4,000 エントリ）で動作します。
 - 単一ユーザー・ローカル UTF-8 POSIX 環境・最大約 50,000 チャンクを想定しています。
-- 事前ビルド済みバイナリの静的リンク ONNX ランタイム対象は `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu` です。
+- 事前ビルド済みバイナリの静的リンク ONNX ランタイム対象は `aarch64-apple-darwin`・`x86_64-unknown-linux-gnu` です（`ort 2.0.0-rc.15` は `x86_64-apple-darwin` / `aarch64-unknown-linux-gnu` 向け事前ビルドを配布していません）。
 
 ---
 

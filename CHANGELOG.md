@@ -16,7 +16,7 @@
   - `mboost connect [--target muse|claude|cursor|codex|all] [--apply]`: dry-run preview and safe workspace-local setup with embedded Muse templates and 1-prompt chat snippet.
   - `mboost bench [--iterations N] [--hybrid]`: in-process latency benchmark (`p50`/`p95`/`mean`/`min`/`max`).
 - **Distribution, CI/Release, and documentation**:
-  - Added POSIX `install.sh` (SHA-256 verified, HTTPS-only, no `sudo`), multi-platform release workflow (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`), cross-platform CI (SHA-pinned Actions, `fmt` + `clippy -D warnings` + `test`), `CONTRIBUTING.md`, GitHub issue templates, 2:1 banner (`assets/banner.png`), and refreshed EN/JA READMEs.
+  - Added POSIX `install.sh` (SHA-256 verified, HTTPS-only, no `sudo`), multi-platform release workflow (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`), cross-platform CI (SHA-pinned Actions, `fmt` + `clippy -D warnings` + `test`), `CONTRIBUTING.md`, GitHub issue templates, 2:1 banner (`assets/banner.png`), and refreshed EN/JA READMEs.
 - **Breaking**: Removed the Python package (`mboost/`, `memory_boost.py`, `pyproject.toml`, `tests/test_*.py`). Install via `install.sh`, GitHub Releases, or `cargo install`.
 
 ## 0.3.1 (2026-12-17)

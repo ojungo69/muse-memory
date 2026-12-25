@@ -62,13 +62,15 @@ detect_target() {
 
     case "${os}:${norm_arch}" in
         Darwin:aarch64) printf '%s\n' "aarch64-apple-darwin" ;;
-        Darwin:x86_64)  printf '%s\n' "x86_64-apple-darwin" ;;
+        Darwin:x86_64)
+            die "prebuilt binaries for Intel macOS (x86_64-apple-darwin) are not published (ort 2.0 does not ship prebuilt static archives for Intel macOS); see ${GITHUB_BASE}#limitations"
+            ;;
         Linux:x86_64)   printf '%s\n' "x86_64-unknown-linux-gnu" ;;
         Linux:aarch64)
             die "prebuilt binaries for Linux aarch64 are not published yet; build from source with: cargo install --git ${GITHUB_BASE}"
             ;;
         *)
-            die "unsupported OS/arch combination: ${os}/${arch} (supported: macOS arm64/x86_64, Linux x86_64)"
+            die "unsupported OS/arch combination: ${os}/${arch} (supported: macOS arm64, Linux x86_64)"
             ;;
     esac
 }

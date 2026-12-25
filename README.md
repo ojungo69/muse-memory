@@ -38,7 +38,7 @@ Read-only multilingual hybrid search (dual FTS5 + statically linked ONNX), 6-cat
 
 ## Quick Install (Single Binary — No Python, No venv, No Daemon)
 
-Prebuilt release targets: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu` (ONNX Runtime statically linked; ~27.6 MB single binary on Apple Silicon).
+Prebuilt release targets: `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` (ONNX Runtime statically linked; ~27.6 MB single binary on Apple Silicon).
 
 ```sh
 # 1. Install `mboost` and `muse-memory` into ~/.local/bin (SHA-256 verified, no sudo)
@@ -237,7 +237,7 @@ your-workspace/
 - `mboost doctor` duplicate detection currently uses offline character 3-gram Jaccard (`>= 0.8`, capped at 4,000 entries) without requiring ONNX embeddings.
 - Single-user local UTF-8 POSIX scope; designed for corpora up to ~50,000 chunks (in-memory dot product).
 - First-run hybrid search requires one-time network access to Hugging Face Hub unless `MBOOST_MODEL_CACHE` is pre-populated; use `--fts-only` offline.
-- `ort` prebuilt static binaries support `aarch64-apple-darwin`, `x86_64-apple-darwin`, and `x86_64-unknown-linux-gnu`.
+- `ort` prebuilt static binaries support `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu` (`x86_64-apple-darwin` and `aarch64-unknown-linux-gnu` are not shipped as prebuilt archives by `ort 2.0.0-rc.15`).
 
 ---
 
