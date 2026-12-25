@@ -1089,9 +1089,7 @@ pub fn is_escaping_default_anchor(anchor: &Path, root: Option<&Path>) -> bool {
     !target_real.starts_with(&root_real)
 }
 
-/// Sorted Markdown corpus files (MEMORY.md first, then memory_dir recursively; no symlink escape, excluded top-level dirs skipped).
-/// shortcut: unreadable directories are skipped (Python raises PermissionError); the signature has no Result.
-pub fn target_files(cfg: &AppConfig) -> Vec<PathBuf> {
+fn collect_target_files(cfg: &AppConfig, strict: bool) -> Result<Vec<PathBuf>> {
     let root = Some(cfg.root.as_path());
     let mut files = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
@@ -1104,21 +1102,32 @@ pub fn target_files(cfg: &AppConfig) -> Vec<PathBuf> {
     }
     let mdir = &cfg.memory_dir;
     if is_escaping_default_anchor(mdir, root) || !mdir.is_dir() {
-        return files;
+        return Ok(files);
     }
     let mdir_real = resolve_lenient(mdir);
     let mut found: Vec<PathBuf> = Vec::new();
     let mut stack = vec![(mdir.clone(), true)];
     while let Some((cur, is_root)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&cur) else {
-            continue;
+        let rd = match std::fs::read_dir(&cur) {
+            Ok(rd) => rd,
+            Err(_) if !strict => continue,
+            Err(e) => return Err(crate::error::Error::Io(e)),
         };
-        for e in rd.flatten() {
+        for entry in rd {
+            let e = match entry {
+                Ok(e) => e,
+                Err(_) if !strict => continue,
+                Err(e) => return Err(crate::error::Error::Io(e)),
+            };
             let name = e.file_name().to_string_lossy().into_owned();
             if is_root && cfg.excluded_dirs.contains(&name) {
                 continue;
             }
-            let Ok(ft) = e.file_type() else { continue };
+            let ft = match e.file_type() {
+                Ok(ft) => ft,
+                Err(_) if !strict => continue,
+                Err(e) => return Err(crate::error::Error::Io(e)),
+            };
             if ft.is_dir() {
                 stack.push((e.path(), false));
             } else if name.to_lowercase().ends_with(".md") {
@@ -1138,7 +1147,19 @@ pub fn target_files(cfg: &AppConfig) -> Vec<PathBuf> {
     }
     found.sort();
     files.extend(found);
-    files
+    Ok(files)
+}
+
+/// Sorted Markdown corpus files, propagating directory enumeration errors so callers
+/// never mistake an unlistable directory (e.g. mode `0111`) for deleted files.
+pub fn target_files_checked(cfg: &AppConfig) -> Result<Vec<PathBuf>> {
+    collect_target_files(cfg, true)
+}
+
+/// Sorted Markdown corpus files (MEMORY.md first, then memory_dir recursively; no symlink escape, excluded top-level dirs skipped).
+/// Skips unreadable directories because the signature has no `Result`; indexing/staleness paths use `target_files_checked`.
+pub fn target_files(cfg: &AppConfig) -> Vec<PathBuf> {
+    collect_target_files(cfg, false).unwrap_or_default()
 }
 
 /// POSIX path relative to `root` (falls back to resolved relative, then absolute).

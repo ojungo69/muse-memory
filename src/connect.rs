@@ -79,13 +79,66 @@ pub fn resolve_mboost_command() -> String {
         .unwrap_or_else(|| "mboost".into())
 }
 
+fn mcp_args(cfg: &AppConfig) -> Vec<String> {
+    let mut args = vec![
+        "mcp".to_string(),
+        "--root".to_string(),
+        cfg.root.to_string_lossy().into_owned(),
+    ];
+    let default_md = config::resolve_lenient(&cfg.root.join("memory"));
+    let cur_md = config::resolve_lenient(&cfg.memory_dir);
+    if cur_md != default_md {
+        args.push("--memory-dir".into());
+        args.push(cfg.memory_dir.to_string_lossy().into_owned());
+    }
+    match &cfg.memory_file {
+        None => {
+            args.push("--memory-file".into());
+            args.push(String::new());
+        }
+        Some(mf) => {
+            if config::resolve_lenient(mf) != config::resolve_lenient(&cfg.root.join("MEMORY.md")) {
+                args.push("--memory-file".into());
+                args.push(mf.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let default_dd = config::resolve_lenient(&cfg.root.join(".mboost"));
+    if config::resolve_lenient(&cfg.data_dir) != default_dd {
+        args.push("--data-dir".into());
+        args.push(cfg.data_dir.to_string_lossy().into_owned());
+    }
+    for dir in &cfg.excluded_dirs {
+        if !config::DEFAULT_EXCLUDED_DIRS.contains(&dir.as_str()) {
+            args.push("--exclude".into());
+            args.push(dir.clone());
+        }
+    }
+    args
+}
+
+fn mcp_env(cfg: &AppConfig) -> Vec<(String, String)> {
+    let mut env = vec![("MBOOST_MODEL".to_string(), cfg.model_key.clone())];
+    let default_cache = config::resolve_lenient(&cfg.data_dir.join("model-cache"));
+    if config::resolve_lenient(&cfg.model_cache) != default_cache {
+        env.push((
+            "MBOOST_MODEL_CACHE".to_string(),
+            cfg.model_cache.to_string_lossy().into_owned(),
+        ));
+    }
+    env
+}
+
 fn server_entry(command: &str, cfg: &AppConfig) -> Value {
+    let args = mcp_args(cfg);
+    let mut env_obj = serde_json::Map::new();
+    for (k, v) in mcp_env(cfg) {
+        env_obj.insert(k, Value::String(v));
+    }
     json!({
         "command": command,
-        "args": ["mcp", "--root", cfg.root.to_string_lossy()],
-        "env": {
-            "MBOOST_MODEL": cfg.model_key,
-        },
+        "args": args,
+        "env": Value::Object(env_obj),
     })
 }
 
@@ -99,10 +152,18 @@ fn render_mcp_config(command: &str, cfg: &AppConfig) -> Value {
 
 fn render_codex_toml(command: &str, cfg: &AppConfig) -> String {
     let cmd = toml::Value::String(command.to_string());
-    let root = toml::Value::String(cfg.root.to_string_lossy().into_owned());
-    let model = toml::Value::String(cfg.model_key.clone());
+    let args: Vec<String> = mcp_args(cfg)
+        .into_iter()
+        .map(|a| toml::Value::String(a).to_string())
+        .collect();
+    let env_lines: Vec<String> = mcp_env(cfg)
+        .into_iter()
+        .map(|(k, v)| format!("{k} = {}", toml::Value::String(v)))
+        .collect();
     format!(
-        "[mcp_servers.muse-memory]\ncommand = {cmd}\nargs = [\"mcp\", \"--root\", {root}]\n\n[mcp_servers.muse-memory.env]\nMBOOST_MODEL = {model}\n"
+        "[mcp_servers.muse-memory]\ncommand = {cmd}\nargs = [{}]\n\n[mcp_servers.muse-memory.env]\n{}\n",
+        args.join(", "),
+        env_lines.join("\n")
     )
 }
 

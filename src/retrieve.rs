@@ -180,38 +180,9 @@ fn read_lines_nofollow(path: &Path) -> Result<Vec<String>> {
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)?;
     let text = String::from_utf8_lossy(&buf).into_owned();
-    Ok(split_lines(text.strip_prefix('\u{feff}').unwrap_or(&text)))
-}
-
-/// `str.splitlines()` for `\n`, `\r\n`, `\r` (the separators that occur in Markdown notes).
-fn split_lines(text: &str) -> Vec<String> {
-    let mut out = vec![];
-    let mut cur = String::new();
-    let mut it = text.chars().peekable();
-    let mut pending = false;
-    while let Some(c) = it.next() {
-        match c {
-            '\n' => {
-                out.push(std::mem::take(&mut cur));
-                pending = false;
-            }
-            '\r' => {
-                if it.peek() == Some(&'\n') {
-                    it.next();
-                }
-                out.push(std::mem::take(&mut cur));
-                pending = false;
-            }
-            _ => {
-                cur.push(c);
-                pending = true;
-            }
-        }
-    }
-    if pending {
-        out.push(cur);
-    }
-    out
+    Ok(chunking::py_splitlines(
+        text.strip_prefix('\u{feff}').unwrap_or(&text),
+    ))
 }
 
 /// Resolve `path_str` strictly inside the configured read-only Markdown corpus. Returns `(real_path, rel_path)`.
@@ -578,10 +549,10 @@ mod tests {
 
     #[test]
     fn split_lines_matches_python() {
-        assert_eq!(split_lines("a\r\nb\nc"), vec!["a", "b", "c"]);
-        assert_eq!(split_lines("a\n"), vec!["a"]);
-        assert_eq!(split_lines(""), Vec::<String>::new());
-        assert_eq!(split_lines("\n\n"), vec!["", ""]);
+        assert_eq!(chunking::py_splitlines("a\r\nb\nc"), vec!["a", "b", "c"]);
+        assert_eq!(chunking::py_splitlines("a\n"), vec!["a"]);
+        assert_eq!(chunking::py_splitlines(""), Vec::<String>::new());
+        assert_eq!(chunking::py_splitlines("\n\n"), vec!["", ""]);
     }
 
     #[test]

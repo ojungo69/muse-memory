@@ -269,3 +269,17 @@ fn replaced_symlink_final_component_is_refused() {
     let r = get("memory/link.md", &cfg, |_| {}).unwrap();
     assert_eq!(r.path, "memory/real.md");
 }
+
+#[test]
+fn unicode_line_separators_match_chunking_line_numbers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    write(
+        &root.join("memory/u2028.md"),
+        "# Topic\nfirst\u{2028}second\n",
+    );
+    let cfg = cfg_for(&root, tmp.path());
+    let r = get("memory/u2028.md#L3", &cfg, |_| {}).unwrap();
+    assert_eq!(r.total_lines, 3);
+    assert_eq!(r.text, "second");
+}

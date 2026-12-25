@@ -426,14 +426,9 @@ impl<'a> McpServer<'a> {
         let mut redacted_count = 0usize;
         if redact_enabled {
             for item in &mut results {
-                if let Some(text) = item.get("text").and_then(Value::as_str) {
-                    let (clean, n) = redact::redact_text(text);
-                    if n > 0 {
-                        redacted_count += n;
-                        if let Some(obj) = item.as_object_mut() {
-                            obj.insert("text".into(), Value::String(clean));
-                        }
-                    }
+                if let Some(obj) = item.as_object_mut() {
+                    redacted_count +=
+                        redact::redact_json_fields(obj, &["text", "heading", "heading_path"]);
                 }
             }
         }
@@ -504,11 +499,14 @@ impl<'a> McpServer<'a> {
 
         let mut redacted_count = 0usize;
         if redact_enabled {
-            let (clean, n) = redact::redact_text(&res.text);
-            if n > 0 {
-                res.text = clean;
-                redacted_count = n;
+            for slot in [&mut res.text, &mut res.heading, &mut res.heading_path] {
+                let (clean, n) = redact::redact_text(slot);
+                if n > 0 {
+                    redacted_count += n;
+                    *slot = clean;
+                }
             }
+            redacted_count += redact::redact_json_value(&mut res.frontmatter);
         }
         let mut val = serde_json::to_value(&res)?;
         if redacted_count > 0

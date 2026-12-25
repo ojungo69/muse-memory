@@ -629,3 +629,30 @@ fn doctor_never_writes_to_the_corpus() {
     );
     assert_eq!(before, snapshot(&root));
 }
+
+#[test]
+fn wiki_links_require_path_component_boundary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    write(&root.join("memory/foobar.md"), "# FooBar\n");
+    write(&root.join("memory/otherpeople/alex.md"), "# Alex\n");
+    write(
+        &root.join("memory/index.md"),
+        "# Index\nSee [[bar]] and [[people/alex]] and [[foobar]] and [[otherpeople/alex]].\n",
+    );
+    let r = run(&root, tmp.path(), &opts());
+    let msgs: Vec<&str> = in_cat(&r, "broken_links")
+        .into_iter()
+        .map(|f| f.message.as_str())
+        .collect();
+    assert!(msgs.iter().any(|m| m.contains("[[bar]]")), "{msgs:#?}");
+    assert!(
+        msgs.iter().any(|m| m.contains("[[people/alex]]")),
+        "{msgs:#?}"
+    );
+    assert!(!msgs.iter().any(|m| m.contains("[[foobar]]")), "{msgs:#?}");
+    assert!(
+        !msgs.iter().any(|m| m.contains("[[otherpeople/alex]]")),
+        "{msgs:#?}"
+    );
+}

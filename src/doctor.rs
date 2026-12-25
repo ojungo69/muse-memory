@@ -683,7 +683,7 @@ fn wiki_exists(ctx: &LinkCtx, base: &Path, name: &str) -> bool {
             .file_stem()
             .map(|s| s.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        rel.ends_with(&want) || (!want.contains('/') && s == stem)
+        rel == want || rel.ends_with(&format!("/{want}")) || (!want.contains('/') && s == stem)
     })
 }
 

@@ -173,6 +173,25 @@ fn mask(matched: &str, mode: Preview) -> String {
     }
 }
 
+fn extend_pem_block(text: &str, m_start: usize, m_end: usize) -> usize {
+    let header = &text[m_start..m_end];
+    let Some(label) = header
+        .strip_prefix("-----BEGIN ")
+        .and_then(|s| s.strip_suffix("-----"))
+    else {
+        return m_end;
+    };
+    let rest = &text[m_end..];
+    let end_marker = format!("-----END {label}-----");
+    let Some(end_off) = rest.find(&end_marker) else {
+        return m_end;
+    };
+    if rest[..end_off].contains("-----BEGIN ") {
+        return m_end;
+    }
+    m_end + end_off + end_marker.len()
+}
+
 fn find_spans(text: &str) -> Vec<Span> {
     let mut spans: Vec<Span> = vec![];
     for p in PATTERNS.iter() {
@@ -180,13 +199,18 @@ fn find_spans(text: &str) -> Vec<Span> {
             if !(p.accept)(m.as_str()) {
                 continue;
             }
-            if spans.iter().any(|s| m.start() < s.end && s.start < m.end()) {
+            let end = if p.kind == "private_key" {
+                extend_pem_block(text, m.start(), m.end())
+            } else {
+                m.end()
+            };
+            if spans.iter().any(|s| m.start() < s.end && s.start < end) {
                 continue;
             }
             spans.push(Span {
                 kind: p.kind,
                 start: m.start(),
-                end: m.end(),
+                end,
                 preview: mask(m.as_str(), p.preview),
             });
         }
@@ -225,6 +249,40 @@ pub fn redact_text(text: &str) -> (String, usize) {
     }
     out.push_str(&text[last..]);
     (out, spans.len())
+}
+
+/// Redact named string fields in a JSON object in place; returns total replacements.
+pub fn redact_json_fields(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    fields: &[&str],
+) -> usize {
+    let mut total = 0usize;
+    for &field in fields {
+        if let Some(serde_json::Value::String(s)) = obj.get(field) {
+            let (clean, n) = redact_text(s);
+            if n > 0 {
+                total += n;
+                obj.insert(field.into(), serde_json::Value::String(clean));
+            }
+        }
+    }
+    total
+}
+
+/// Recursively redact every string leaf inside a JSON value (used for frontmatter objects).
+pub fn redact_json_value(val: &mut serde_json::Value) -> usize {
+    match val {
+        serde_json::Value::String(s) => {
+            let (clean, n) = redact_text(s);
+            if n > 0 {
+                *s = clean;
+            }
+            n
+        }
+        serde_json::Value::Array(items) => items.iter_mut().map(redact_json_value).sum(),
+        serde_json::Value::Object(map) => map.values_mut().map(redact_json_value).sum(),
+        _ => 0,
+    }
 }
 
 /// All pattern ids this module can report (stable; useful for docs and tests).

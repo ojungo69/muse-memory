@@ -244,3 +244,18 @@ fn empty_and_unicode_input() {
         ("日本語🙂[REDACTED:github_token]終わり", 1)
     );
 }
+
+#[test]
+fn redacts_complete_pem_private_key_block_without_swallowing_following_text() {
+    let hdr = format!("{}BEGIN RSA PRIVATE KEY{}", "-----", "-----");
+    let end = format!("{}END RSA PRIVATE KEY{}", "-----", "-----");
+    let body = "MIIEowIBAAKCAQEA_FAKE_BODY_LINE";
+    let text = format!("before\n{hdr}\n{body}\n{end}\nafter\n{hdr}\nunclosed");
+    let (red, n) = redact_text(&text);
+    assert_eq!(n, 2);
+    assert!(!red.contains(body), "PEM body leaked: {red}");
+    assert!(!red.contains(&end), "PEM end leaked: {red}");
+    assert!(
+        red.contains("before\n[REDACTED:private_key]\nafter\n[REDACTED:private_key]\nunclosed")
+    );
+}

@@ -457,3 +457,82 @@ fn mcp_cli_subprocess_smoke() {
     );
     assert!(lines[2]["result"]["structuredContent"]["score"].is_u64());
 }
+
+#[test]
+fn memory_get_and_search_redact_metadata_and_frontmatter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    std::fs::create_dir_all(root.join("memory")).unwrap();
+    let tok = format!("{}{}", "ghp_", "C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0");
+    std::fs::write(
+        root.join("memory/note.md"),
+        format!(
+            "---\ntitle: \"Secret {tok}\"\nsummary: \"Leak {tok}\"\naliases: [\"{tok}\"]\n---\n\n# Heading {tok}\n\nclean body line\n"
+        ),
+    )
+    .unwrap();
+    let cfg = config::load_config(&LoadOpts {
+        root: Some(root.to_string_lossy().into_owned()),
+        cwd: Some(root.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let srv = McpServer::new(&cfg);
+    let resp = srv
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_get",
+                "arguments": {"target": "memory/note.md#L9", "redact": true}
+            }
+        }))
+        .unwrap();
+    let raw = serde_json::to_string(&resp).unwrap();
+    assert!(!raw.contains(&tok), "metadata leaked: {raw}");
+    assert!(
+        resp["result"]["structuredContent"]["redacted_count"]
+            .as_u64()
+            .unwrap()
+            >= 5
+    );
+}
+
+#[test]
+fn connect_preserves_custom_storage_and_corpus_overrides() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    let data = tmp.path().join("custom-data");
+    let mdir = tmp.path().join("custom-mem");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&mdir).unwrap();
+    let cfg = config::load_config(&LoadOpts {
+        root: Some(root.to_string_lossy().into_owned()),
+        data_dir: Some(data.to_string_lossy().into_owned()),
+        memory_dir: Some(mdir.to_string_lossy().into_owned()),
+        memory_file: Some(String::new()),
+        excluded_dirs: Some(vec!["private_notes".into()]),
+        cwd: Some(root.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let rep = mboost::connect::run_connect(&mboost::connect::ConnectOptions {
+        cfg: &cfg,
+        target: mboost::connect::Target::Codex,
+        apply: false,
+        json: false,
+    })
+    .unwrap();
+    let args = rep.mcp_config["mcpServers"]["muse-memory"]["args"]
+        .as_array()
+        .unwrap();
+    let joined: Vec<&str> = args.iter().filter_map(|v| v.as_str()).collect();
+    assert!(joined.contains(&"--data-dir"), "{joined:?}");
+    assert!(joined.contains(&"--memory-dir"), "{joined:?}");
+    assert!(joined.contains(&"--memory-file"), "{joined:?}");
+    assert!(joined.contains(&"--exclude"), "{joined:?}");
+    assert!(joined.contains(&"private_notes"), "{joined:?}");
+    assert!(rep.codex_toml.contains("--data-dir"));
+    assert!(rep.codex_toml.contains("private_notes"));
+}

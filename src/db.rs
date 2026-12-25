@@ -858,7 +858,7 @@ pub fn index_files_ext(opts: &IndexOptions, ov: &IndexOverrides) -> Result<Index
         let raw_files: &[PathBuf] = match ov.files {
             Some(f) => f,
             None => {
-                owned_files = chunking::target_files(opts.cfg);
+                owned_files = chunking::target_files_checked(opts.cfg)?;
                 &owned_files
             }
         };
@@ -1466,7 +1466,7 @@ impl Staleness {
 }
 
 pub fn inspect_staleness(conn: &Connection, cfg: &AppConfig) -> Result<Staleness> {
-    let files = chunking::target_files(cfg);
+    let files = chunking::target_files_checked(cfg)?;
     inspect_staleness_for(conn, cfg, &files)
 }
 

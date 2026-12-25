@@ -641,13 +641,8 @@ fn cmd_search(
 
     if !no_redact {
         for r in &mut results {
-            if let Some(txt) = r.get("text").and_then(Value::as_str) {
-                let (clean, n) = redact::redact_text(txt);
-                if n > 0
-                    && let Some(obj) = r.as_object_mut()
-                {
-                    obj.insert("text".into(), Value::String(clean));
-                }
+            if let Some(obj) = r.as_object_mut() {
+                redact::redact_json_fields(obj, &["text", "heading", "heading_path"]);
             }
         }
     }
@@ -776,11 +771,14 @@ fn cmd_get(
 
     let mut redacted_count = 0usize;
     if !no_redact {
-        let (clean, n) = redact::redact_text(&res.text);
-        if n > 0 {
-            res.text = clean;
-            redacted_count = n;
+        for slot in [&mut res.text, &mut res.heading, &mut res.heading_path] {
+            let (clean, n) = redact::redact_text(slot);
+            if n > 0 {
+                redacted_count += n;
+                *slot = clean;
+            }
         }
+        redacted_count += redact::redact_json_value(&mut res.frontmatter);
     }
 
     if json_out {
