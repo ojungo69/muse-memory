@@ -20,6 +20,8 @@ mboost connect --target muse           # dry-run preview
 mboost connect --target muse --apply   # write files under .mboost/integrations/muse/
 ```
 
+If you initialized with `--fts-only`, pass `--fts-only` to `mboost search` (or `fts_only: true` in MCP `memory_search`). Run `mboost index` without `--fts-only` later to upgrade to the hybrid ONNX index.
+
 Or paste this **1-prompt Muse setup snippet** directly into Muse:
 
 > Set up `muse-memory` for this workspace: run `mboost init` and `mboost connect --target muse`, then run `mboost doctor --json` and summarize any high-priority findings without modifying my `MEMORY.md` or `memory/` files unless I approve.
@@ -31,7 +33,7 @@ If your MCP host does not include `~/.local/bin` on `PATH`, set `"command"` in `
 1. **Multilingual / Japanese / identifier recall** (short CJK terms like `税`, mixed-script tokens like `AI会議`, symbols like `C++` / `--help`, paraphrases, or cross-tier lookups across `MEMORY.md`, `memory/bank/`, `memory/people/`, and daily logs):
    - Prefer `mboost search "<query>" --json` (or MCP `memory_search`).
    - Add filters when scope is known: `--tier entity`, `--tier bank`, `--since YYYY-MM-DD`, `--until YYYY-MM-DD`, `--path people/`, `--max-per-file 2`.
-   - Use `--fts-only` for instant zero-model lexical lookups.
+   - Use `--fts-only` for instant zero-model lexical lookups (required on `mboost search`, or `fts_only: true` in MCP `memory_search`, after `mboost init --fts-only`; run `mboost index` without `--fts-only` to upgrade to hybrid ONNX).
 
 2. **Two-stage citation expansion** (never answer from a truncated snippet when full context matters):
    - Take the `citation` field (`path#Lstart-Lend`) returned by `search` and inspect its full section:

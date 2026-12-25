@@ -933,6 +933,14 @@ fn load_semantic_chunks(
             return Ok(Vec::new());
         };
 
+        let staleness = crate::db::inspect_staleness(&conn, cfg)?;
+        let stale_or_deleted: HashSet<&str> = staleness
+            .stale_files
+            .iter()
+            .chain(staleness.deleted_files.iter())
+            .map(String::as_str)
+            .collect();
+
         let mut stmt =
             conn.prepare("SELECT path, start_line, text, embedding FROM chunks ORDER BY id")?;
         let mut rows = stmt.query([])?;
@@ -940,6 +948,7 @@ fn load_semantic_chunks(
         while let Some(r) = rows.next()? {
             let path: String = r.get(0)?;
             if !live_paths.contains(path.as_str())
+                || stale_or_deleted.contains(path.as_str())
                 || lint::is_lint_excluded(&cfg.root.join(&path), cfg, opts.include_bank)
             {
                 continue;

@@ -794,7 +794,7 @@ pub fn render_graph_markdown(report: &GraphReport) -> String {
     }
     out.push(String::new());
 
-    if report.focus.is_some() {
+    if let Some(ref focus) = report.focus {
         out.push(format!("## Backlinks ({})", report.backlinks.len()));
         out.push(String::new());
         if report.backlinks.is_empty() {
@@ -822,6 +822,23 @@ pub fn render_graph_markdown(report: &GraphReport) -> String {
             }
         }
         out.push(String::new());
+
+        let other_edges: Vec<&GraphEdge> = report
+            .edges
+            .iter()
+            .filter(|e| e.from != *focus && e.to != *focus)
+            .collect();
+        if !other_edges.is_empty() {
+            out.push(format!("## Other Edges ({})", other_edges.len()));
+            out.push(String::new());
+            for e in other_edges {
+                out.push(format!(
+                    "- `{}:{}` --[{}]--> `{}` — {}",
+                    e.from, e.line, e.kind, e.to, e.snippet
+                ));
+            }
+            out.push(String::new());
+        }
     }
 
     if !report.hubs.is_empty() {
