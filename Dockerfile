@@ -12,6 +12,7 @@ FROM rust:1-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
+COPY integrations ./integrations
 
 RUN cargo build --release --locked --bin mboost --bin muse-memory
 

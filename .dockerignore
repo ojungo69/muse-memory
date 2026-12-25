@@ -5,7 +5,6 @@
 .muse-plugin
 assets
 dist
-integrations
 target
 tests
 CHANGELOG.md
