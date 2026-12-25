@@ -12,6 +12,7 @@ Read-only multilingual hybrid search (dual FTS5 + statically linked ONNX), insta
 [![CI](https://github.com/ojungo69/muse-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/muse-memory/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ojungo69/muse-memory?color=7c3aed)](https://github.com/ojungo69/muse-memory/releases)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.ojungo69%2Fmuse--memory-10b981)](https://registry.modelcontextprotocol.io/v0/servers?search=muse-memory)
+[![Glama MCP Server](https://glama.ai/mcp/servers/ojungo69/muse-memory/badges/score.svg)](https://glama.ai/mcp/servers/ojungo69/muse-memory)
 [![Rust](https://img.shields.io/badge/Rust-1.92%2B-orange?logo=rust)](https://www.rust-lang.org/)
 [![MCP](https://img.shields.io/badge/MCP-2025--11--25-0ea5e9)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
@@ -202,6 +203,12 @@ Both `mboost` and `muse-memory` binaries are installed. Global flags (`--config`
 | `memory_graph` | Read-only memory graph (`link`, `wikilink`, `citation`, entity `mention`, 1–2 hop BFS focus, Mermaid output, default-on `redact: true`) |
 
 Sample config: [`integrations/muse/mcp-config.example.json`](integrations/muse/mcp-config.example.json).
+
+### Glama MCP Server Listing
+
+[![ojungo69/muse-memory MCP server](https://glama.ai/mcp/servers/ojungo69/muse-memory/badges/score.svg)](https://glama.ai/mcp/servers/ojungo69/muse-memory)
+
+View the [`ojungo69/muse-memory` listing on Glama](https://glama.ai/mcp/servers/ojungo69/muse-memory) to browse the server's tools, check its quality score, or test it online using [MCP Inspector](https://glama.ai/mcp/inspector).
 
 ---
 

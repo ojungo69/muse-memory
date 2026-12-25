@@ -12,6 +12,7 @@
 [![CI](https://github.com/ojungo69/muse-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/muse-memory/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ojungo69/muse-memory?color=7c3aed)](https://github.com/ojungo69/muse-memory/releases)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.ojungo69%2Fmuse--memory-10b981)](https://registry.modelcontextprotocol.io/v0/servers?search=muse-memory)
+[![Glama MCP Server](https://glama.ai/mcp/servers/ojungo69/muse-memory/badges/score.svg)](https://glama.ai/mcp/servers/ojungo69/muse-memory)
 [![Rust](https://img.shields.io/badge/Rust-1.92%2B-orange?logo=rust)](https://www.rust-lang.org/)
 [![MCP](https://img.shields.io/badge/MCP-2025--11--25-0ea5e9)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
@@ -202,6 +203,12 @@ $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 | `memory_graph` | 読み取り専用メモリグラフ（`link`/`wikilink`/`citation`/エンティティ `mention`・1〜2 ホップ BFS・Mermaid・既定 `redact: true`） |
 
 設定例: [`integrations/muse/mcp-config.example.json`](integrations/muse/mcp-config.example.json)。
+
+### Glama MCP サーバー掲載ページ
+
+[![ojungo69/muse-memory MCP server](https://glama.ai/mcp/servers/ojungo69/muse-memory/badges/score.svg)](https://glama.ai/mcp/servers/ojungo69/muse-memory)
+
+[Glama の `ojungo69/muse-memory` 掲載ページ](https://glama.ai/mcp/servers/ojungo69/muse-memory)から、公開ツール一覧・品質スコアの確認や [MCP Inspector](https://glama.ai/mcp/inspector) によるオンライン検証を行えます。
 
 ---
 
