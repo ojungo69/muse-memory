@@ -53,7 +53,7 @@ cargo install --git https://github.com/ojungo69/muse-memory --tag v1.0.0
 ```sh
 # 1. コーパス検出・索引構築・初回 doctor 診断を一括実行
 mboost init --root /path/to/your-workspace
-#    （初回 ~129 MiB モデル取得を省くなら --fts-only を付与）
+#    （--fts-only は ~129 MiB モデル取得と索引構築の両方をスキップ。検索前に `mboost index` を実行）
 
 # 2. MCP 設定とスキル配置を確認（既定は dry-run。--apply で安全にローカル配置）
 mboost connect --target muse --root /path/to/your-workspace
@@ -157,7 +157,7 @@ $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 
 | コマンド | 用途 |
 |---|---|
-| `mboost init [--fts-only] [--today YYYY-MM-DD] [--json]` | コーパス検出・索引構築（`--fts-only` で取得回避）・初回 `doctor` 実行 |
+| `mboost init [--fts-only] [--today YYYY-MM-DD] [--json]` | コーパス検出・索引構築（`--fts-only` はモデル取得と索引構築をスキップ）・初回 `doctor` 実行 |
 | `mboost index [--full]` | SQLite v5 索引の差分更新（`--full` またはスキーマ/モデル変更時は原子的ステージ再構築） |
 | `mboost search <QUERY> [--limit 5] [--fts-only] [--since] [--until] [--path] [--tier] [--max-per-file] [--no-recency] [--no-tier-boost] [--explain] [--no-stale-check] [--no-refresh] [--no-redact] [--json]` | 多言語ハイブリッド検索（自動リフレッシュ＋既定オンの機密マスク） |
 | `mboost get <TARGET> [--start-line] [--end-line] [--context 0] [--section] [--heading] [--max-chars 24000] [--no-redact] [--json]` | `path#Lstart-Lend`・`path:line`・見出しセクションの安全な読み取り専用取得 |
@@ -190,7 +190,7 @@ $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 
 ## 機密情報の自動検出・マスク
 
-`redact` は高精度パターン（`github_token`, `anthropic_key`, `openai_key`, `aws_access_key`, `slack_token`, `google_api_key`, `pem_private_key`, `url_credentials`, `jwt`, `bearer_token`）を検出します。
+`redact` は高精度パターン（`github_token`, `github_pat`, `anthropic_key`, `openai_key`, `aws_access_key_id`, `slack_token`, `google_api_key`, `private_key`, `url_credentials`, `jwt`, `bearer_token`）を検出します。
 
 - **`mboost search` / `mboost get` / MCP `memory_search` & `memory_get`**: 既定で `[REDACTED:<kind>]` にマスクします（`--no-redact` または `redact: false` で解除。MCP はマスク発生時に `redacted_count` を付与）。
 - **`mboost doctor`**: `secret_exposure` はマスク済みプレビュー（`ghp_****`）のみを報告し、生の秘密値を出力しません。

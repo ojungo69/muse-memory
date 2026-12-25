@@ -149,10 +149,18 @@ fn read_lines_nofollow(path: &Path) -> Result<Vec<String>> {
         use std::os::unix::fs::OpenOptionsExt;
         oo.custom_flags(0x100); // O_NOFOLLOW on macOS
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        oo.custom_flags(0o400000); // O_NOFOLLOW on Linux
+        oo.custom_flags(0o100000); // O_NOFOLLOW on Linux ARM/AArch64
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        oo.custom_flags(0o400000); // O_NOFOLLOW on Linux x86_64/other
     }
     let mut file = match oo.open(path) {
         Ok(f) => f,

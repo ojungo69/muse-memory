@@ -11,11 +11,12 @@ Use the single-binary Rust `mboost` alongside Muse's native memory. Keep ownersh
 
 ## Quick Setup (1-Command or 1-Prompt)
 
-Bootstrap a workspace and install Muse integration files:
+Bootstrap a workspace and write local Muse integration files:
 
 ```bash
 mboost init
-mboost connect --target muse
+mboost connect --target muse          # dry-run preview
+mboost connect --target muse --apply  # write files under .mboost/integrations/muse/
 ```
 
 Or paste this **1-prompt Muse setup snippet** directly into Muse:
@@ -34,7 +35,7 @@ If your MCP host does not include `~/.local/bin` on `PATH`, set `"command"` in `
 2. **Two-stage citation expansion** (never answer from a truncated snippet when full context matters):
    - Take the `citation` field (`path#Lstart-Lend`) returned by `search` and inspect its full section:
      ```bash
-     mboost get "memory/people/alex-rivera.md#L6-L11" --section --json
+     mboost get "memory/people/alex-rivera.md#L7-L13" --section --json
      ```
    - Or call MCP `memory_get` with `target` and `section: true` (or `context: 8`).
 

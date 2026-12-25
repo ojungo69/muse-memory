@@ -53,7 +53,7 @@ cargo install --git https://github.com/ojungo69/muse-memory --tag v1.0.0
 ```sh
 # 1. Detect corpus, build local index, and run first memory doctor check
 mboost init --root /path/to/your-workspace
-#    (Add --fts-only to skip the one-time ~129 MiB model download)
+#    (Add --fts-only to skip both the ~129 MiB model download and index build; run `mboost index` before `search`)
 
 # 2. Preview MCP config + skill templates (dry-run by default; --apply writes safe local files)
 mboost connect --target muse --root /path/to/your-workspace
@@ -157,7 +157,7 @@ Both `mboost` and `muse-memory` binaries are installed. Global flags (`--config`
 
 | Command | Purpose |
 |---|---|
-| `mboost init [--fts-only] [--today YYYY-MM-DD] [--json]` | Detect corpus, build index (skip download with `--fts-only`), run initial `doctor` |
+| `mboost init [--fts-only] [--today YYYY-MM-DD] [--json]` | Detect corpus, build index (`--fts-only` skips model download and index build), run initial `doctor` |
 | `mboost index [--full]` | Build or incrementally refresh SQLite v5 index (atomic staged rebuild on `--full` or schema/model change) |
 | `mboost search <QUERY> [--limit 5] [--fts-only] [--since] [--until] [--path] [--tier] [--max-per-file] [--no-recency] [--no-tier-boost] [--explain] [--no-stale-check] [--no-refresh] [--no-redact] [--json]` | Multilingual hybrid search with auto-refresh and default-on secret redaction |
 | `mboost get <TARGET> [--start-line] [--end-line] [--context 0] [--section] [--heading] [--max-chars 24000] [--no-redact] [--json]` | Strict read-only retrieval of `path#Lstart-Lend`, `path:line`, or enclosing Markdown section |
@@ -190,7 +190,7 @@ Sample config: [`integrations/muse/mcp-config.example.json`](integrations/muse/m
 
 ## Secret Redaction
 
-`redact` detects high-precision credentials (`github_token`, `anthropic_key`, `openai_key`, `aws_access_key`, `slack_token`, `google_api_key`, `pem_private_key`, `url_credentials`, `jwt`, `bearer_token`):
+`redact` detects high-precision credentials (`github_token`, `github_pat`, `anthropic_key`, `openai_key`, `aws_access_key_id`, `slack_token`, `google_api_key`, `private_key`, `url_credentials`, `jwt`, `bearer_token`):
 
 - **`mboost search` / `mboost get` / MCP `memory_search` & `memory_get`**: redacts matches to `[REDACTED:<kind>]` by default (`--no-redact` or `redact: false` opts out). MCP responses include `redacted_count` when matches occur.
 - **`mboost doctor`**: reports `secret_exposure` with masked previews only (`ghp_****`), never raw secret values.

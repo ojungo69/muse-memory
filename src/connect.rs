@@ -139,9 +139,17 @@ fn ensure_safe_connect_target(path: &Path, cfg: &AppConfig) -> Result<()> {
             )));
         }
     }
+    let root_real = config::resolve_lenient(&cfg.root);
     let md_real = config::resolve_lenient(&cfg.memory_dir);
     let dd_real = config::resolve_lenient(&cfg.data_dir);
     let in_data_dir = real != dd_real && real.starts_with(&dd_real);
+    let in_root = real.starts_with(&root_real);
+    if !in_root && !in_data_dir {
+        return Err(Error::invalid(format!(
+            "connect refuses to write outside workspace root (check parent symlinks): {}",
+            path.display()
+        )));
+    }
     let is_dot_mcp = path
         .file_name()
         .is_some_and(|n| n == ".mcp.json" || n == "mcp.json");
