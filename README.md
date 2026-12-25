@@ -6,6 +6,8 @@
 
 # muse-memory
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ojungo69-muse-memory-d1c1b8fc/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ojungo69-muse-memory-d1c1b8fc)
+
 **Fast, single-binary Rust companion for Meta Muse & Markdown memories.**  
 Read-only multilingual hybrid search (dual FTS5 + statically linked ONNX), 6-category memory doctor, default-on secret redaction, and zero-dependency MCP server.
 
