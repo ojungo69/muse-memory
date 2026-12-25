@@ -33,14 +33,15 @@ fn sha256_vec(text: &str, dim: usize) -> Vec<f32> {
 }
 
 type CallLog = Arc<Mutex<Vec<Vec<String>>>>;
+type DummyEmbedFn = Box<dyn Fn(&[String]) -> mboost::error::Result<Vec<Vec<f32>>>>;
 
-fn dummy_embed(dim: usize) -> (CallLog, impl Fn(&[String]) -> mboost::error::Result<Vec<Vec<f32>>>) {
-    let calls: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+fn dummy_embed(dim: usize) -> (CallLog, DummyEmbedFn) {
+    let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
     let c2 = calls.clone();
-    let f = move |texts: &[String]| {
+    let f = Box::new(move |texts: &[String]| {
         c2.lock().unwrap().push(texts.to_vec());
         Ok(texts.iter().map(|t| sha256_vec(t, dim)).collect())
-    };
+    });
     (calls, f)
 }
 
