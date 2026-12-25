@@ -21,6 +21,7 @@ venv/
 *.db-journal
 *.db.lock
 *.lock
+!Cargo.lock
 .*.tmp
 .dl-*/
 *.incomplete
