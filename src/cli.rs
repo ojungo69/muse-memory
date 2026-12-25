@@ -1310,33 +1310,39 @@ fn cmd_status(check_fts: bool, json_out: bool, cfg: &AppConfig) -> CliResult {
         ));
     }
 
-    let missing: Vec<&str> = cache_st["missing"]
-        .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    let residue_len = cache_st["residue"].as_array().map_or(0, Vec::len);
-    let mut cn: Vec<String> = Vec::new();
-    if !missing.is_empty() {
-        cn.push(format!("missing={}", missing.join(",")));
-    }
-    if residue_len > 0 {
-        cn.push(format!("residue={residue_len}"));
-    }
-    let cn_s = if cn.is_empty() {
-        String::new()
+    let is_fts_only_idx =
+        idx_st.get("model_name").and_then(Value::as_str) == Some(db::FTS_ONLY_MODEL_NAME);
+    if is_fts_only_idx {
+        out.push_str("model-cache: skipped (fts-only index; no model required)\n");
     } else {
-        format!(" ({})", cn.join("; "))
-    };
-    out.push_str(&format!(
-        "model-cache: {} ({}, {:.1} MiB){cn_s}\n",
-        if cache_st["ok"].as_bool().unwrap_or(false) {
-            "OK"
+        let missing: Vec<&str> = cache_st["missing"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let residue_len = cache_st["residue"].as_array().map_or(0, Vec::len);
+        let mut cn: Vec<String> = Vec::new();
+        if !missing.is_empty() {
+            cn.push(format!("missing={}", missing.join(",")));
+        }
+        if residue_len > 0 {
+            cn.push(format!("residue={residue_len}"));
+        }
+        let cn_s = if cn.is_empty() {
+            String::new()
         } else {
-            "WARN"
-        },
-        cache_st["model_key"].as_str().unwrap_or(""),
-        cache_st["size_bytes"].as_u64().unwrap_or(0) as f64 / (1024.0 * 1024.0),
-    ));
+            format!(" ({})", cn.join("; "))
+        };
+        out.push_str(&format!(
+            "model-cache: {} ({}, {:.1} MiB){cn_s}\n",
+            if cache_st["ok"].as_bool().unwrap_or(false) {
+                "OK"
+            } else {
+                "WARN"
+            },
+            cache_st["model_key"].as_str().unwrap_or(""),
+            cache_st["size_bytes"].as_u64().unwrap_or(0) as f64 / (1024.0 * 1024.0),
+        ));
+    }
 
     if ack_info["ok"].as_bool().unwrap_or(false) {
         out.push_str(&format!(

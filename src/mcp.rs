@@ -134,10 +134,10 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "today": {"type": "string", "description": "Override calendar date (YYYY-MM-DD)."},
                     "include_bank": {"type": "boolean", "default": false, "description": "Include memory/bank/ in bloat, duplicate, and dormant checks."},
-                    "similarity_threshold": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.92},
+                    "similarity_threshold": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0, "default": 0.92},
                     "dormant_days": {"type": "integer", "minimum": 1, "default": 45},
                     "max_entry_chars": {"type": "integer", "minimum": 1, "default": 300},
-                    "use_index": {"type": "boolean", "default": false, "description": "Use cached embeddings from index.db for cross-language semantic duplicate detection when available."},
+                    "use_index": {"type": "boolean", "default": true, "description": "Use cached embeddings from index.db for cross-language semantic duplicate detection when available."},
                 },
                 "additionalProperties": false,
             },
@@ -619,7 +619,7 @@ impl<'a> McpServer<'a> {
         let dormant_days = as_opt_int(args, "dormant_days", Some(45), Some(1), None)?.unwrap_or(45);
         let max_entry_chars =
             as_opt_int(args, "max_entry_chars", Some(300), Some(1), None)?.unwrap_or(300) as usize;
-        let use_index = as_bool(args, "use_index", false)?;
+        let use_index = as_bool(args, "use_index", true)?;
 
         let report = doctor::run_doctor(
             self.cfg,

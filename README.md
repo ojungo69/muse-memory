@@ -209,7 +209,7 @@ Sample config: [`integrations/muse/mcp-config.example.json`](integrations/muse/m
 
 `redact` detects high-precision credentials (`github_token`, `github_pat`, `anthropic_key`, `openai_key`, `aws_access_key_id`, `slack_token`, `google_api_key`, `private_key`, `url_credentials`, `jwt`, `bearer_token`):
 
-- **`mboost search` / `mboost get` / MCP `memory_search` & `memory_get`**: redacts matches to `[REDACTED:<kind>]` by default (`--no-redact` or `redact: false` opts out). MCP responses include `redacted_count` when matches occur.
+- **`mboost search` / `mboost get` / `mboost graph` / MCP `memory_search`, `memory_get`, `memory_graph`**: redacts matches to `[REDACTED:<kind>]` by default (`--no-redact` or `redact: false` opts out), including graph node titles, aliases, tags, and edge snippets. MCP search/get responses include `redacted_count` when matches occur.
 - **`mboost doctor`**: reports `secret_exposure` with masked previews only (`ghp_****`), never raw secret values.
 
 ---

@@ -419,3 +419,42 @@ fn invalid_depth_and_unknown_note_return_typed_errors() {
         "expected NotFound, got {missing:?}"
     );
 }
+
+#[test]
+fn redacts_secrets_in_node_title_aliases_and_tags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    let tok = format!("{}_{}", "ghp", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+    write(
+        &root.join("MEMORY.md"),
+        &format!(
+            "---\ntitle: Main {tok}\naliases: [\"alias-{tok}\"]\ntags: [\"tag-{tok}\"]\n---\n# Main\n- See [[target]].\n"
+        ),
+    );
+    write(&root.join("memory/bank/target.md"), "# Target\n- Info.\n");
+    let cfg = cfg_for(&root, tmp.path());
+
+    let redacted = graph::build_graph(&cfg, &GraphOptions::default()).unwrap();
+    let json_s = graph::render_graph_json(&redacted);
+    let md_s = graph::render_graph_markdown(&redacted);
+    let mermaid_s = graph::render_graph_mermaid(&redacted);
+    for out in [&json_s, &md_s, &mermaid_s] {
+        assert!(!out.contains(&tok), "node metadata leaked secret: {out}");
+        assert!(
+            out.contains("REDACTED:github_token"),
+            "missing marker: {out}"
+        );
+    }
+    assert!(json_s.contains("[REDACTED:github_token]"));
+    assert!(mermaid_s.contains("#91;REDACTED:github_token#93;"));
+
+    let raw = graph::build_graph(
+        &cfg,
+        &GraphOptions {
+            redact: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(graph::render_graph_json(&raw).contains(&tok));
+}

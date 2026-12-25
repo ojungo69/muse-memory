@@ -30,14 +30,14 @@
 
   <!-- Command 1: init (fts-only) -->
   <text x="24" y="68" class="mono"><tspan class="prompt">$</tspan> <tspan class="cmd">mboost init</tspan> <tspan class="flag">--fts-only</tspan></text>
-  <text x="24" y="90" class="mono"><tspan class="ok">✓</tspan> <tspan class="text">Indexed 8 Markdown files (24 chunks) into </tspan><tspan class="path">.mboost/index.sqlite</tspan></text>
+  <text x="24" y="90" class="mono"><tspan class="ok">✓</tspan> <tspan class="text">Indexed 8 Markdown files (16 chunks) into </tspan><tspan class="path">.mboost/index.db</tspan></text>
   <text x="24" y="110" class="mono"><tspan class="muted">  mode: dual-FTS5 (unicode61 + trigram) · 18 ms · 0 MiB downloaded · source files untouched</tspan></text>
 
   <line x1="24" y1="126" x2="856" y2="126" stroke="#21262d" stroke-width="1"/>
 
   <!-- Command 2: search + graph -->
   <text x="24" y="152" class="mono"><tspan class="prompt">$</tspan> <tspan class="cmd">mboost search</tspan> <tspan class="str">"アレックス"</tspan> <tspan class="flag">--fts-only</tspan></text>
-  <text x="24" y="174" class="mono"><tspan class="ok">1.</tspan> <tspan class="path">memory/people/alex-rivera.md#L1-L13</tspan>  <tspan class="accent">[entity]</tspan>  <tspan class="muted">aliases: Alex, アレックス</tspan></text>
+  <text x="24" y="174" class="mono"><tspan class="ok">1.</tspan> <tspan class="path">memory/people/alex-rivera.md#L9-L13</tspan>  <tspan class="accent">[entity]</tspan>  <tspan class="muted">aliases: Alex, アレックス</tspan></text>
   <text x="24" y="194" class="mono"><tspan class="muted">   Staff technical writer collaborating on Project Beacon and release docs</tspan></text>
 
   <text x="24" y="224" class="mono"><tspan class="prompt">$</tspan> <tspan class="cmd">mboost graph</tspan> <tspan class="flag">--note</tspan> <tspan class="str">"アレックス"</tspan></text>

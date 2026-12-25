@@ -627,7 +627,7 @@ pub fn build_graph(cfg: &AppConfig, opts: &GraphOptions) -> Result<GraphReport> 
         })
         .collect();
 
-    let (focus, nodes, edges, backlinks, outgoing) = if let Some(ref query) = opts.note {
+    let (focus, mut nodes, edges, backlinks, outgoing) = if let Some(ref query) = opts.note {
         let focus_path = resolve_focus_note(&all_nodes, query)?;
 
         let mut backlinks: Vec<GraphEdge> = all_edges
@@ -715,6 +715,24 @@ pub fn build_graph(cfg: &AppConfig, opts: &GraphOptions) -> Result<GraphReport> 
         .map(|n| n.path.clone())
         .collect();
     orphans.sort();
+
+    if opts.redact {
+        let redact_node = |n: &mut GraphNode| {
+            n.title = redact::redact_text(&n.title).0;
+            for a in &mut n.aliases {
+                *a = redact::redact_text(a).0;
+            }
+            for t in &mut n.tags {
+                *t = redact::redact_text(t).0;
+            }
+        };
+        for n in &mut nodes {
+            redact_node(n);
+        }
+        for h in &mut hubs {
+            redact_node(h);
+        }
+    }
 
     Ok(GraphReport {
         focus,

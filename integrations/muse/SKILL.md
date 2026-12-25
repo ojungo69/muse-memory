@@ -77,7 +77,7 @@ If your MCP host does not include `~/.local/bin` on `PATH`, set `"command"` in `
 
 ## Secret Redaction & Operational Rules
 
-- **Default-on secret redaction**: `mboost search`, `mboost get`, and MCP responses redact detected secrets automatically (`redact: true` by default). Only opt out with `--no-redact` (CLI) or `redact: false` (MCP) when the user explicitly requests raw text.
+- **Default-on secret redaction**: `mboost search`, `mboost get`, `mboost graph`, and MCP responses (`memory_search`, `memory_get`, `memory_graph`) redact detected secrets automatically (`redact: true` by default, including graph node metadata and edge snippets). Only opt out with `--no-redact` (CLI) or `redact: false` (MCP) when the user explicitly requests raw text.
 - Never write `--out` reports inside `memory/` or overwrite `MEMORY.md`; write reports to `.mboost/` or stdout.
 - `mboost search` incrementally refreshes changed files automatically before ranking (hybrid mode). Run `mboost index` explicitly after switching embedding models or upgrading schema versions.
 - When citing recalled facts to the user, include the returned `citation` (e.g. `memory/2026-11-25.md#L5-L9`).

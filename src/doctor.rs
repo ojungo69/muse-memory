@@ -799,7 +799,8 @@ fn check_duplicates_and_dormant(
 
     // Optional semantic duplicate pass using cached embeddings from `index.db` (read-only, never invokes ONNX).
     if opts.use_index {
-        check_semantic_duplicates(cfg, opts, &mut reported, c);
+        let live_paths: HashSet<&str> = docs.iter().map(|d| d.rel.as_str()).collect();
+        check_semantic_duplicates(cfg, opts, &live_paths, &mut reported, c);
     }
 
     // Same entity recorded in several notes: older ones may be stale.
@@ -911,7 +912,11 @@ struct SemanticChunk {
     vec: Vec<f32>,
 }
 
-fn load_semantic_chunks(cfg: &AppConfig, opts: &DoctorOptions) -> Result<Vec<SemanticChunk>> {
+fn load_semantic_chunks(
+    cfg: &AppConfig,
+    opts: &DoctorOptions,
+    live_paths: &HashSet<&str>,
+) -> Result<Vec<SemanticChunk>> {
     let db_path = cfg.db_path();
     if !db_path.exists() {
         return Ok(Vec::new());
@@ -934,7 +939,9 @@ fn load_semantic_chunks(cfg: &AppConfig, opts: &DoctorOptions) -> Result<Vec<Sem
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             let path: String = r.get(0)?;
-            if lint::is_lint_excluded(&cfg.root.join(&path), cfg, opts.include_bank) {
+            if !live_paths.contains(path.as_str())
+                || lint::is_lint_excluded(&cfg.root.join(&path), cfg, opts.include_bank)
+            {
                 continue;
             }
             let start_line: i64 = r.get(1)?;
@@ -993,13 +1000,14 @@ fn redacted_preview(text: &str) -> String {
 fn check_semantic_duplicates(
     cfg: &AppConfig,
     opts: &DoctorOptions,
+    live_paths: &HashSet<&str>,
     reported: &mut HashSet<(String, usize)>,
     c: &mut Collector,
 ) {
     if !opts.similarity_threshold.is_finite() {
         return;
     }
-    let Ok(chunks) = load_semantic_chunks(cfg, opts) else {
+    let Ok(chunks) = load_semantic_chunks(cfg, opts, live_paths) else {
         return;
     };
     for j in 0..chunks.len() {

@@ -209,7 +209,7 @@ $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 
 `redact` は高精度パターン（`github_token`, `github_pat`, `anthropic_key`, `openai_key`, `aws_access_key_id`, `slack_token`, `google_api_key`, `private_key`, `url_credentials`, `jwt`, `bearer_token`）を検出します。
 
-- **`mboost search` / `mboost get` / MCP `memory_search` & `memory_get`**: 既定で `[REDACTED:<kind>]` にマスクします（`--no-redact` または `redact: false` で解除。MCP はマスク発生時に `redacted_count` を付与）。
+- **`mboost search` / `mboost get` / `mboost graph` / MCP `memory_search`, `memory_get`, `memory_graph`**: 既定で `[REDACTED:<kind>]` にマスクします（`--no-redact` または `redact: false` で解除。グラフのノード名・別名・タグ・エッジ断片も対象。MCP の search/get はマスク発生時に `redacted_count` を付与）。
 - **`mboost doctor`**: `secret_exposure` はマスク済みプレビュー（`ghp_****`）のみを報告し、生の秘密値を出力しません。
 
 ---
