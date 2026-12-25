@@ -648,7 +648,7 @@ fn cli_init_connect_redact_global_flags_and_alias_binary() {
     .unwrap();
     let root_s = root.to_str().unwrap();
 
-    // 1. init --fts-only (offline, no model download)
+    // 1. init --fts-only (offline dual-FTS5 index, zero model download)
     let init_j = run_mboost(&[
         "--root",
         root_s,
@@ -662,8 +662,14 @@ fn cli_init_connect_redact_global_flags_and_alias_binary() {
     let init_val: Value = serde_json::from_str(&stdout_str(&init_j)).unwrap();
     assert_eq!(init_val["corpus_files"], 2);
     assert_eq!(init_val["fts_only"], true);
-    assert!(init_val["index"].is_null());
-    assert!(init_val["index_note"].as_str().unwrap().contains("Skipped"));
+    assert_eq!(init_val["index"]["model_key"], "fts-only");
+    assert_eq!(init_val["index"]["dim"], 0);
+    assert!(
+        init_val["index_note"]
+            .as_str()
+            .unwrap()
+            .contains("FTS5-only")
+    );
     assert!(
         init_val["next_step"]
             .as_str()
@@ -673,7 +679,12 @@ fn cli_init_connect_redact_global_flags_and_alias_binary() {
 
     let init_t = run_mboost(&["init", "--fts-only", "--root", root_s]);
     assert!(init_t.status.success());
+    assert!(stdout_str(&init_t).contains("fts-only; zero model download"));
     assert!(stdout_str(&init_t).contains("mboost connect --target muse"));
+
+    // index --fts-only refreshes cleanly offline
+    let idx_fts = run_mboost(&["index", "--fts-only", "--root", root_s]);
+    assert!(idx_fts.status.success(), "stderr: {}", stderr_str(&idx_fts));
 
     // 2. connect dry-run writes nothing
     let conn_dry = run_mboost(&["connect", "--target", "all", "--json", "--root", root_s]);
@@ -946,4 +957,53 @@ fn cli_broken_pipe_exits_zero_and_blank_query_checks_schema() {
         );
         assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"));
     }
+}
+
+#[test]
+fn cli_offline_fts_only_init_search_and_graph_end_to_end() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("corpus");
+    copy_dir_recursive(&repo_root().join("examples/corpus"), &root);
+    let root_s = root.to_str().unwrap();
+
+    let init_out = run_mboost(&["init", "--fts-only", "--root", root_s]);
+    assert!(
+        init_out.status.success(),
+        "stderr: {}",
+        stderr_str(&init_out)
+    );
+    assert!(stdout_str(&init_out).contains("zero model download"));
+
+    let search_out = run_mboost(&[
+        "search",
+        "アレックス",
+        "--fts-only",
+        "--json",
+        "--root",
+        root_s,
+    ]);
+    assert!(
+        search_out.status.success(),
+        "stderr: {}",
+        stderr_str(&search_out)
+    );
+    let sv: Value = serde_json::from_str(&stdout_str(&search_out)).unwrap();
+    assert!(!sv.as_array().unwrap().is_empty());
+    assert_eq!(sv[0]["path"], "memory/people/alex-rivera.md");
+
+    let graph_j = run_mboost(&["graph", "--note", "アレックス", "--json", "--root", root_s]);
+    assert!(graph_j.status.success(), "stderr: {}", stderr_str(&graph_j));
+    let gv: Value = serde_json::from_str(&stdout_str(&graph_j)).unwrap();
+    assert_eq!(gv["focus"], "memory/people/alex-rivera.md");
+
+    let graph_m = run_mboost(&[
+        "graph",
+        "--note",
+        "アレックス",
+        "--mermaid",
+        "--root",
+        root_s,
+    ]);
+    assert!(graph_m.status.success(), "stderr: {}", stderr_str(&graph_m));
+    assert!(stdout_str(&graph_m).starts_with("flowchart LR\n"));
 }

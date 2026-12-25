@@ -1,6 +1,6 @@
 [package]
 name = "muse-memory"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.92"
 description = "Single-binary, read-only companion for Meta Muse and Markdown memories: multilingual hybrid search (dual FTS5 + local ONNX), memory doctor, and MCP server."

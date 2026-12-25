@@ -154,7 +154,7 @@ fn mcp_lifecycle_tools_and_all_five_handlers() {
     // 2. ping
     assert_eq!(responses[1]["result"], json!({}));
 
-    // 3. tools/list: all 5 read-only tools
+    // 3. tools/list: all 6 read-only tools
     let tools = responses[2]["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
@@ -164,7 +164,8 @@ fn mcp_lifecycle_tools_and_all_five_handlers() {
             "memory_get",
             "memory_lint",
             "memory_status",
-            "memory_doctor"
+            "memory_doctor",
+            "memory_graph"
         ]
     );
     for t in tools {
@@ -570,7 +571,7 @@ fn memory_search_auto_initializes_missing_index_only_when_allowed() {
     assert_eq!(resp_no_refresh["result"]["isError"], true);
     assert!(!cfg.db_path().exists());
 
-    // 2. fts_only: true must fail without creating .mboost/
+    // 2. fts_only: true with refresh: true builds offline fts-only index and returns hits
     let resp_fts_only = server
         .handle_message(json!({
             "jsonrpc": "2.0",
@@ -579,20 +580,50 @@ fn memory_search_auto_initializes_missing_index_only_when_allowed() {
             "params": {"name": "memory_search", "arguments": {"query": "alpha-token", "fts_only": true}}
         }))
         .unwrap();
-    assert_eq!(resp_fts_only["result"]["isError"], true);
-    assert!(!cfg.db_path().exists());
+    assert_ne!(resp_fts_only["result"]["isError"], true, "{resp_fts_only}");
+    assert!(cfg.db_path().exists());
+    let sc_fts = &resp_fts_only["result"]["structuredContent"];
+    assert_eq!(sc_fts["refreshed"], true);
+    assert!(sc_fts["count"].as_u64().unwrap() >= 1);
+    let st = server
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {"name": "memory_status", "arguments": {}}
+        }))
+        .unwrap();
+    assert_eq!(
+        st["result"]["structuredContent"]["index"]["model_name"],
+        "fts-only"
+    );
 
-    // 3. Default (refresh: true, fts_only: false) creates the index and returns hits
-    let resp_ok = server
+    // 3. Default (refresh: true, fts_only: false) on a fresh vault creates hybrid index and returns hits
+    let h_root = tmp.path().join("fresh-hybrid");
+    std::fs::create_dir_all(h_root.join("memory")).unwrap();
+    std::fs::write(
+        h_root.join("MEMORY.md"),
+        "# Memory\n- Fresh hybrid workspace anchor beta-token.\n",
+    )
+    .unwrap();
+    let h_cfg = config::load_config(&LoadOpts {
+        root: Some(h_root.to_string_lossy().into_owned()),
+        cwd: Some(tmp.path().to_path_buf()),
+        ..Default::default()
+    })
+    .unwrap();
+    plant_model_cache_stub(&h_cfg);
+    let h_server = McpServer::new(&h_cfg).with_embed_fn(&fake_embed_384);
+    let resp_ok = h_server
         .handle_message(json!({
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
-            "params": {"name": "memory_search", "arguments": {"query": "alpha-token"}}
+            "params": {"name": "memory_search", "arguments": {"query": "beta-token"}}
         }))
         .unwrap();
     assert_ne!(resp_ok["result"]["isError"], true, "{resp_ok}");
-    assert!(cfg.db_path().exists());
+    assert!(h_cfg.db_path().exists());
     let sc = &resp_ok["result"]["structuredContent"];
     assert_eq!(sc["refreshed"], true);
     assert!(sc["count"].as_u64().unwrap() >= 1);
@@ -616,4 +647,38 @@ fn memory_search_auto_initializes_missing_index_only_when_allowed() {
         .unwrap();
     assert_eq!(resp_missing["result"]["isError"], true);
     assert!(!missing_cfg.data_dir.exists());
+}
+
+#[test]
+fn mcp_memory_graph_resolves_alias_mermaid_and_redacts_secrets() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = setup_corpus(tmp.path());
+    let tok = runtime_dummy_github_token();
+    std::fs::write(
+        cfg.root.join("memory/2026-12-06.md"),
+        format!("# Daily\n- Met アレックス with token {tok}\n"),
+    )
+    .unwrap();
+    let server = McpServer::new(&cfg);
+
+    let resp = server
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "memory_graph", "arguments": {"note": "アレックス", "mermaid": true}}
+        }))
+        .unwrap();
+    assert_eq!(resp["result"]["isError"], false, "{resp}");
+    let sc = &resp["result"]["structuredContent"];
+    assert_eq!(sc["focus"], "memory/people/alex.md");
+    assert!(
+        sc["mermaid"]
+            .as_str()
+            .unwrap()
+            .starts_with("flowchart LR\n")
+    );
+    let raw = serde_json::to_string(&resp).unwrap();
+    assert!(!raw.contains(&tok), "graph leaked secret: {raw}");
+    assert!(raw.contains("[REDACTED:github_token]"));
 }

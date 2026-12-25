@@ -7,10 +7,11 @@
 # muse-memory
 
 **Fast, single-binary Rust companion for Meta Muse & Markdown memories.**  
-Read-only multilingual hybrid search (dual FTS5 + statically linked ONNX), 6-category memory doctor, default-on secret redaction, and zero-dependency MCP server.
+Read-only multilingual hybrid search (dual FTS5 + statically linked ONNX), instant zero-model offline mode (`--fts-only`), read-only memory graph, 6-category semantic doctor, default-on secret redaction, and zero-dependency MCP server.
 
 [![CI](https://github.com/ojungo69/muse-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/muse-memory/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ojungo69/muse-memory?color=7c3aed)](https://github.com/ojungo69/muse-memory/releases)
+[![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.ojungo69%2Fmuse--memory-10b981)](https://registry.modelcontextprotocol.io/v0/servers?search=muse-memory)
 [![Rust](https://img.shields.io/badge/Rust-1.92%2B-orange?logo=rust)](https://www.rust-lang.org/)
 [![MCP](https://img.shields.io/badge/MCP-2025--11--25-0ea5e9)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
@@ -18,6 +19,14 @@ Read-only multilingual hybrid search (dual FTS5 + statically linked ONNX), 6-cat
 **English** | [日本語](README.ja.md)
 
 </div>
+
+---
+
+## See It in 10 Seconds
+
+<p align="center">
+  <img src="assets/demo.svg" alt="muse-memory v1.1.0 terminal demo: offline init, Japanese alias search, memory graph, and doctor" width="880" />
+</p>
 
 ---
 
@@ -30,7 +39,7 @@ Read-only multilingual hybrid search (dual FTS5 + statically linked ONNX), 6-cat
 | A one-time pause turns into a permanent refusal | Temporary rules linger in standing files (`MEMORY.md`, `AGENTS.md`) | `mboost doctor` — detects `rule_drift` / over-generalized refusals in EN & JA |
 | API keys or DB URLs accidentally land in notes | Agent logs or pasted snippets contain live credentials | `mboost doctor` (`secret_exposure`) + default-on redaction in `search` / `get` / MCP (`--no-redact` to opt out) |
 | Overdue `⏳ OPEN` tasks disappear inside daily logs | Deadlines scatter across `YYYY-MM-DD.md` notes | `mboost lint --only-action` + tool-side `mboost lint-ack` (never edits Markdown) |
-| Broken links, stale citations, duplicates, or forgotten entity notes | Renames and edits drift across files | `mboost doctor` — checks `broken_links`, 3-gram duplicates, and dormant non-daily notes |
+| Broken links, stale citations, duplicates, or forgotten entity notes | Renames and edits drift across files | `mboost doctor` — `broken_links`, 3-gram + cached-embedding cross-language semantic duplicates, dormant notes; `mboost graph` maps links/wikilinks/citations/mentions |
 
 **Strictly read-only on your Markdown.** Your notes remain the single source of truth. All generated state (`index.db`, `lint-ack.json`, `model-cache/`) stays inside `.mboost/`.
 
@@ -45,23 +54,29 @@ Prebuilt release targets: `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` (ON
 curl -fsSL https://raw.githubusercontent.com/ojungo69/muse-memory/main/install.sh | sh
 
 # Or build from source (Rust 1.92+)
-cargo install --git https://github.com/ojungo69/muse-memory --tag v1.0.0
+cargo install --git https://github.com/ojungo69/muse-memory --tag v1.1.0
+
+# Desktop MCPB bundles & Official MCP Registry
+#   Registry ID: io.github.ojungo69/muse-memory
+#   Native Muse Code plugin manifest included at .muse-plugin/plugin.json
 ```
 
 ### 3-Step Setup (Meta Muse / Claude Code / Cursor / Codex)
 
 ```sh
-# 1. Detect corpus, build local index, and run first memory doctor check
-mboost init --root /path/to/your-workspace
-#    (Add --fts-only to skip both the ~129 MiB model download and index build; run `mboost index` before `search`)
+# 1a. Instant offline dual-FTS5 index (0 MiB downloaded) + first memory doctor check
+mboost init --fts-only --root /path/to/your-workspace
+# 1b. Or full hybrid ONNX index (downloads ~129 MiB default model once, then 100% offline)
+# mboost init --root /path/to/your-workspace
 
 # 2. Preview MCP config + skill templates (dry-run by default; --apply writes safe local files)
 mboost connect --target muse --root /path/to/your-workspace
 #    (Also supports: claude | cursor | codex | all)
 
-# 3. Search, expand exact citations, lint, or inspect health
+# 3. Search, expand exact citations, inspect memory graph, or run doctor
 mboost search "アレックス" --tier entity --fts-only --root /path/to/your-workspace
 mboost get "memory/people/alex-rivera.md#L7-L13" --section --root /path/to/your-workspace
+mboost graph --note "アレックス" --mermaid --root /path/to/your-workspace
 mboost doctor --root /path/to/your-workspace
 ```
 
@@ -151,16 +166,17 @@ Subprocess wall time includes OS process spawn and Mach-O loading; persistent `m
 
 ---
 
-## CLI Reference (12 Subcommands)
+## CLI Reference (13 Subcommands)
 
 Both `mboost` and `muse-memory` binaries are installed. Global flags (`--config`, `--root`, `--memory-dir`, `--memory-file`, `--data-dir`, `--exclude`, `--model`) work before or after the subcommand.
 
 | Command | Purpose |
 |---|---|
-| `mboost init [--fts-only] [--today YYYY-MM-DD] [--json]` | Detect corpus, build index (`--fts-only` skips model download and index build), run initial `doctor` |
-| `mboost index [--full]` | Build or incrementally refresh SQLite v5 index (atomic staged rebuild on `--full` or schema/model change) |
+| `mboost init [--fts-only] [--today YYYY-MM-DD] [--json]` | Detect corpus, build index (`--fts-only` builds instant zero-download dual-FTS5 index), run initial `doctor` |
+| `mboost index [--full] [--fts-only]` | Build or incrementally refresh SQLite v5 index (hybrid ONNX or zero-model `--fts-only`) |
 | `mboost search <QUERY> [--limit 5] [--fts-only] [--since] [--until] [--path] [--tier] [--max-per-file] [--no-recency] [--no-tier-boost] [--explain] [--no-stale-check] [--no-refresh] [--no-redact] [--json]` | Multilingual hybrid search with auto-refresh and default-on secret redaction |
 | `mboost get <TARGET> [--start-line] [--end-line] [--context 0] [--section] [--heading] [--max-chars 24000] [--no-redact] [--json]` | Strict read-only retrieval of `path#Lstart-Lend`, `path:line`, or enclosing Markdown section |
+| `mboost graph [--note NOTE] [--depth 1\|2] [--no-mentions] [--no-redact] [--mermaid] [--json]` | Read-only Markdown memory graph (`link`, `wikilink`, `citation`, entity `mention`, hubs/orphans, Mermaid) |
 | `mboost doctor [--out] [--today] [--include-bank] [--similarity-threshold 0.92] [--dormant-days 45] [--max-entry-chars 300] [--no-index] [--json]` | 6-category health audit with 0–100 score and non-destructive fix hints |
 | `mboost lint [--out] [--today] [--only-action] [--only-open] [--heuristics] [--include-bank] [--no-ack] [--json]` | Convention-first `⏳ OPEN` / `✅ DONE` freshness lint (+ opt-in EN/JA `--heuristics`) |
 | `mboost lint-ack {list\|add\|remove/rm}` | Silence or snooze lint items in `.mboost/lint-ack.json` (deterministic v2 SHA-256 keys) |
@@ -172,17 +188,18 @@ Both `mboost` and `muse-memory` binaries are installed. Global flags (`--config`
 
 ---
 
-## MCP Server (5 Read-Only Tools)
+## MCP Server (6 Read-Only Tools)
 
-`mboost mcp --root /path/to/your-workspace` speaks JSON-RPC 2.0 (protocol `2025-11-25` through `2024-11-05`) and keeps the ONNX session warm across calls. Every tool advertises `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
+`mboost mcp --root /path/to/your-workspace` speaks JSON-RPC 2.0 (protocol `2025-11-25` through `2024-11-05`) and keeps the ONNX session warm across calls. Every tool advertises `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`. Fresh workspaces auto-initialize `.mboost/index.db` on the first `memory_search` (`refresh: true`).
 
 | Tool | Purpose |
 |---|---|
-| `memory_search` | Hybrid or `--fts-only` search with filters, auto-refresh, and default-on `redact: true` |
+| `memory_search` | Hybrid or `--fts-only` search with filters, auto-init/auto-refresh, and default-on `redact: true` |
 | `memory_get` | Safe citation / section read with default-on `redact: true` |
 | `memory_lint` | Freshness lint (`⏳ OPEN` / `✅ DONE`, optional heuristics, health metrics) |
 | `memory_status` | Index freshness, optional FTS5 integrity check, model cache, and Muse health |
-| `memory_doctor` | Full 6-category memory doctor report (`score`, `grade`, `summary`, `findings`) |
+| `memory_doctor` | Full 6-category memory doctor report (`score`, `grade`, `summary`, `findings`, optional cached-embedding semantic duplicates) |
+| `memory_graph` | Read-only memory graph (`link`, `wikilink`, `citation`, entity `mention`, 1–2 hop BFS focus, Mermaid output, default-on `redact: true`) |
 
 Sample config: [`integrations/muse/mcp-config.example.json`](integrations/muse/mcp-config.example.json).
 
@@ -234,7 +251,7 @@ your-workspace/
 
 ## Limitations
 
-- `mboost doctor` duplicate detection currently uses offline character 3-gram Jaccard (`>= 0.8`, capped at 4,000 entries) without requiring ONNX embeddings.
+- `mboost doctor` runs offline character 3-gram Jaccard (`>= 0.8`, capped at 4,000 entries) and, when a hybrid `index.db` exists (unless `--no-index`), cross-language semantic cosine checks over cached embeddings (capped at 2,000 chunks, never downloads ONNX).
 - Single-user local UTF-8 POSIX scope; designed for corpora up to ~50,000 chunks (in-memory dot product).
 - First-run hybrid search requires one-time network access to Hugging Face Hub unless `MBOOST_MODEL_CACHE` is pre-populated; use `--fts-only` offline.
 - `ort` prebuilt static binaries support `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu` (`x86_64-apple-darwin` and `aarch64-unknown-linux-gnu` are not shipped as prebuilt archives by `ort 2.0.0-rc.15`).

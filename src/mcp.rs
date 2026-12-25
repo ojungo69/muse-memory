@@ -1,8 +1,9 @@
 //! Zero-dependency stdio MCP (Model Context Protocol) JSON-RPC 2.0 server for `muse-memory`.
 //!
-//! 100% compatible with Python `mboost/mcp_server.py` v0.3.0 plus v1.0.0 additions:
-//! - Default-on secret redaction (`redact: true`) in `memory_search` and `memory_get`.
+//! 100% compatible with Python `mboost/mcp_server.py` v0.3.0 plus v1.0.0/v1.1.0 additions:
+//! - Default-on secret redaction (`redact: true`) in `memory_search`, `memory_get`, and `memory_graph`.
 //! - `memory_doctor` tool exposing the 6-category read-only memory health audit.
+//! - `memory_graph` tool exposing the read-only Markdown memory graph (links, wikilinks, citations, mentions).
 
 use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
@@ -15,6 +16,7 @@ use crate::db::{self, IndexOptions};
 use crate::doctor::{self, DoctorOptions};
 use crate::embeddings::EmbedFn;
 use crate::error::{Error, Result};
+use crate::graph::{self, GraphOptions};
 use crate::lint::{self, LintOptions};
 use crate::redact;
 use crate::retrieve::{self, DEFAULT_MAX_CHARS, GetOptions};
@@ -33,7 +35,7 @@ fn read_only_annotations() -> Value {
     })
 }
 
-/// JSON schemas for all 5 read-only MCP tools.
+/// JSON schemas for all 6 read-only MCP tools.
 pub fn tool_definitions() -> Vec<Value> {
     let ann = read_only_annotations();
     let tiers: Vec<&str> = VALID_TIERS.to_vec();
@@ -63,7 +65,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "recency": {"type": "boolean", "default": true, "description": "Apply gentle recency decay to daily logs."},
                     "tier_boost": {"type": "boolean", "default": true, "description": "Apply gentle priority boost to curated tiers."},
                     "explain": {"type": "boolean", "default": false, "description": "Include per-result score breakdown."},
-                    "refresh": {"type": "boolean", "default": true, "description": "Auto-refresh stale files incrementally before searching, and initialize a missing local index on first search when fts_only is false."},
+                    "refresh": {"type": "boolean", "default": true, "description": "Auto-refresh stale files incrementally before searching, and initialize a missing local index on first search (offline fts-only when fts_only is true, hybrid otherwise)."},
                     "redact": {"type": "boolean", "default": true, "description": "Redact detected secrets in returned snippets (default: true)."},
                 },
                 "required": ["query"],
@@ -135,7 +137,24 @@ pub fn tool_definitions() -> Vec<Value> {
                     "similarity_threshold": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.92},
                     "dormant_days": {"type": "integer", "minimum": 1, "default": 45},
                     "max_entry_chars": {"type": "integer", "minimum": 1, "default": 300},
-                    "use_index": {"type": "boolean", "default": false, "description": "Allow cached embeddings when available (offline 3-gram path used by default)."},
+                    "use_index": {"type": "boolean", "default": false, "description": "Use cached embeddings from index.db for cross-language semantic duplicate detection when available."},
+                },
+                "additionalProperties": false,
+            },
+        }),
+        json!({
+            "name": "memory_graph",
+            "title": "Inspect Markdown Memory Graph",
+            "description": "Strictly read-only relationship graph over Muse Markdown memories (links, wikilinks, line citations, and entity title/alias mentions). Supports focusing a note with 1–2 hop BFS neighborhood and optional Mermaid output. Secret redaction is enabled by default.",
+            "annotations": ann,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note": {"type": "string", "description": "Optional note query (relative path, stem, title, or alias) to focus."},
+                    "depth": {"type": "integer", "minimum": 1, "maximum": 2, "default": 1},
+                    "include_mentions": {"type": "boolean", "default": true, "description": "Infer mention edges from entity-tier note titles and aliases."},
+                    "mermaid": {"type": "boolean", "default": false, "description": "Include Mermaid flowchart LR syntax in the response."},
+                    "redact": {"type": "boolean", "default": true, "description": "Redact detected secrets in returned edge snippets (default: true)."},
                 },
                 "additionalProperties": false,
             },
@@ -377,9 +396,9 @@ impl<'a> McpServer<'a> {
         let mut refreshed = false;
         let mut stale_notice = None;
         if !db_path.exists() {
-            if !refresh || fts_only {
+            if !refresh {
                 return Err(Error::NotFound(format!(
-                    "Index not found ({}). Run `mboost index` or call `memory_search` with `refresh: true` and `fts_only: false` to initialize it.",
+                    "Index not found ({}). Run `mboost index` or call `memory_search` with `refresh: true` to initialize it.",
                     db_path.display()
                 )));
             }
@@ -394,7 +413,7 @@ impl<'a> McpServer<'a> {
                 full: false,
                 verbose: false,
                 refresh_only: false,
-                fts_only: false,
+                fts_only,
                 embed_fn: self.embed_fn,
             })?;
             refreshed = true;
@@ -405,22 +424,24 @@ impl<'a> McpServer<'a> {
         db::defer_checkpoints(&conn);
 
         if !refreshed {
-            let (is_stale, notice) = db::read_snapshot(&conn, || {
-                db::require_current_schema(&conn, Some(&spec), !fts_only, false)?;
+            let (is_stale, is_fts_only_db, notice) = db::read_snapshot(&conn, || {
+                let meta = db::require_current_schema(&conn, Some(&spec), !fts_only, false)?;
+                let fts_db =
+                    meta.get("model_name").map(String::as_str) == Some(db::FTS_ONLY_MODEL_NAME);
                 let st = db::inspect_staleness(&conn, self.cfg)?;
                 let notice = db::format_staleness_notice(&db_path, &st);
-                Ok((st.is_stale(), notice))
+                Ok((st.is_stale(), fts_db, notice))
             })?;
             stale_notice = notice;
 
-            if is_stale && refresh && !fts_only {
+            if is_stale && refresh && (!fts_only || is_fts_only_db) {
                 drop(conn);
                 db::index_files(&IndexOptions {
                     cfg: self.cfg,
                     full: false,
                     verbose: false,
                     refresh_only: true,
-                    fts_only: false,
+                    fts_only: fts_only && is_fts_only_db,
                     embed_fn: self.embed_fn,
                 })?;
                 refreshed = true;
@@ -614,6 +635,36 @@ impl<'a> McpServer<'a> {
         Ok(serde_json::to_value(&report)?)
     }
 
+    fn call_memory_graph(&self, args: &Map<String, Value>) -> Result<Value> {
+        validate_keys(
+            args,
+            &["note", "depth", "include_mentions", "mermaid", "redact"],
+        )?;
+        let note = as_opt_str(args, "note")?;
+        let depth = as_opt_int(args, "depth", Some(1), Some(1), Some(2))?.unwrap_or(1) as usize;
+        let include_mentions = as_bool(args, "include_mentions", true)?;
+        let mermaid = as_bool(args, "mermaid", false)?;
+        let redact_enabled = as_bool(args, "redact", true)?;
+
+        let report = graph::build_graph(
+            self.cfg,
+            &GraphOptions {
+                note,
+                depth,
+                include_mentions,
+                redact: redact_enabled,
+            },
+        )?;
+        let mut val = serde_json::to_value(&report)?;
+        if mermaid && let Some(obj) = val.as_object_mut() {
+            obj.insert(
+                "mermaid".into(),
+                Value::String(graph::render_graph_mermaid(&report)),
+            );
+        }
+        Ok(val)
+    }
+
     /// Handle a single decoded JSON-RPC 2.0 message; returns `None` for notifications.
     pub fn handle_message(&self, msg: Value) -> Option<Value> {
         let Some(obj) = msg.as_object() else {
@@ -707,6 +758,7 @@ impl<'a> McpServer<'a> {
                 "memory_lint" => self.call_memory_lint(arguments),
                 "memory_status" => self.call_memory_status(arguments),
                 "memory_doctor" => self.call_memory_doctor(arguments),
+                "memory_graph" => self.call_memory_graph(arguments),
                 _ => {
                     return Some(jsonrpc_error(
                         req_id,

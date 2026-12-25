@@ -7,10 +7,11 @@
 # muse-memory
 
 **Meta Muse と Markdown 長期メモリ向けの、高速な単一バイナリ Rust コンパニオン。**  
-読み取り専用・多言語ハイブリッド検索（デュアル FTS5 ＋ 静的リンク ONNX）・6 カテゴリ総合ドクター・既定オンの機密マスク・ゼロ依存 MCP サーバー。
+読み取り専用・多言語ハイブリッド検索（デュアル FTS5 ＋ 静的リンク ONNX）・ゼロモデル完全オフライン（`--fts-only`）・メモリグラフ・6 カテゴリ意味的ドクター・既定オンの機密マスク・ゼロ依存 MCP サーバー。
 
 [![CI](https://github.com/ojungo69/muse-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/muse-memory/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ojungo69/muse-memory?color=7c3aed)](https://github.com/ojungo69/muse-memory/releases)
+[![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.ojungo69%2Fmuse--memory-10b981)](https://registry.modelcontextprotocol.io/v0/servers?search=muse-memory)
 [![Rust](https://img.shields.io/badge/Rust-1.92%2B-orange?logo=rust)](https://www.rust-lang.org/)
 [![MCP](https://img.shields.io/badge/MCP-2025--11--25-0ea5e9)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
@@ -18,6 +19,14 @@
 [English](README.md) | **日本語**
 
 </div>
+
+---
+
+## 10 秒デモ
+
+<p align="center">
+  <img src="assets/demo.svg" alt="muse-memory v1.1.0 ターミナルデモ: オフライン初期化・日本語別名検索・メモリグラフ・ドクター" width="880" />
+</p>
 
 ---
 
@@ -30,7 +39,7 @@
 | 一度だけの「今は止めて」が恒久ルール化する | 一時指示や安全拒否の過剰一般化が常駐ファイルに残る | `mboost doctor` — 日英の `rule_drift` / 過剰拒否パターンを検出 |
 | API キーや DB URL がメモに誤って保存される | エージェントログや貼り付け断片に機密値が混入 | `mboost doctor`（`secret_exposure`）＋ `search` / `get` / MCP の既定オン自動マスク（`--no-redact` で解除） |
 | 期限超過の `⏳ OPEN` が日次ログに埋もれる | 期限タスクが `YYYY-MM-DD.md` 各地に散らばる | `mboost lint --only-action` ＋ ツール側 `mboost lint-ack`（Markdown は一切編集しない） |
-| リンク切れ・引用ずれ・重複・休眠メモの蓄積 | ファイル移動や更新で参照が陳腐化 | `mboost doctor` — `broken_links`・3-gram 重複・非日次休眠メモ・`dreams/` 残存を診断 |
+| リンク切れ・引用ずれ・重複・休眠メモの蓄積 | ファイル移動や更新で参照が陳腐化 | `mboost doctor`（`broken_links`・3-gram ＋ キャッシュ埋め込み意味的重複・休眠メモ）＋ `mboost graph`（リンク/wikilink/引用/言及グラフ） |
 
 **正本 Markdown に対して完全読み取り専用です。** 索引 DB（`index.db`）・`lint-ack.json`・モデルキャッシュ（`model-cache/`）はすべて `.mboost/` 配下に隔離します。
 
@@ -45,23 +54,29 @@
 curl -fsSL https://raw.githubusercontent.com/ojungo69/muse-memory/main/install.sh | sh
 
 # ソースからビルド（Rust 1.92+）
-cargo install --git https://github.com/ojungo69/muse-memory --tag v1.0.0
+cargo install --git https://github.com/ojungo69/muse-memory --tag v1.1.0
+
+# デスクトップ向け MCPB バンドル & 公式 MCP Registry
+#   Registry ID: io.github.ojungo69/muse-memory
+#   ネイティブ Muse Code プラグイン定義: .muse-plugin/plugin.json
 ```
 
 ### 3 ステップ導入（Meta Muse / Claude Code / Cursor / Codex）
 
 ```sh
-# 1. コーパス検出・索引構築・初回 doctor 診断を一括実行
-mboost init --root /path/to/your-workspace
-#    （--fts-only は ~129 MiB モデル取得と索引構築の両方をスキップ。検索前に `mboost index` を実行）
+# 1a. 即時オフライン FTS5 索引構築（モデル取得 0 MiB）＋初回 doctor 診断
+mboost init --fts-only --root /path/to/your-workspace
+# 1b. フルハイブリッド ONNX 索引（初回 ~129 MiB 取得、以降は完全オフライン）
+# mboost init --root /path/to/your-workspace
 
 # 2. MCP 設定とスキル配置を確認（既定は dry-run。--apply で安全にローカル配置）
 mboost connect --target muse --root /path/to/your-workspace
 #    （対応: muse | claude | cursor | codex | all）
 
-# 3. 検索・引用読み出し・総合診断
+# 3. 検索・引用読み出し・メモリグラフ・総合診断
 mboost search "アレックス" --tier entity --fts-only --root /path/to/your-workspace
 mboost get "memory/people/alex-rivera.md#L7-L13" --section --root /path/to/your-workspace
+mboost graph --note "アレックス" --mermaid --root /path/to/your-workspace
 mboost doctor --root /path/to/your-workspace
 ```
 
@@ -151,16 +166,17 @@ $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 
 ---
 
-## CLI サブコマンド一覧（全 12 個）
+## CLI サブコマンド一覧（全 13 個）
 
 `mboost` と `muse-memory` の両バイナリを提供します。共通設定フラグ（`--config`, `--root`, `--memory-dir`, `--memory-file`, `--data-dir`, `--exclude`, `--model`）はサブコマンド前後どちらにも指定できます。
 
 | コマンド | 用途 |
 |---|---|
-| `mboost init [--fts-only] [--today YYYY-MM-DD] [--json]` | コーパス検出・索引構築（`--fts-only` はモデル取得と索引構築をスキップ）・初回 `doctor` 実行 |
-| `mboost index [--full]` | SQLite v5 索引の差分更新（`--full` またはスキーマ/モデル変更時は原子的ステージ再構築） |
+| `mboost init [--fts-only] [--today YYYY-MM-DD] [--json]` | コーパス検出・索引構築（`--fts-only` はモデル取得ゼロのデュアル FTS5 索引を構築）・初回 `doctor` 実行 |
+| `mboost index [--full] [--fts-only]` | SQLite v5 索引の差分更新（ハイブリッド ONNX またはモデル不要の `--fts-only`） |
 | `mboost search <QUERY> [--limit 5] [--fts-only] [--since] [--until] [--path] [--tier] [--max-per-file] [--no-recency] [--no-tier-boost] [--explain] [--no-stale-check] [--no-refresh] [--no-redact] [--json]` | 多言語ハイブリッド検索（自動リフレッシュ＋既定オンの機密マスク） |
 | `mboost get <TARGET> [--start-line] [--end-line] [--context 0] [--section] [--heading] [--max-chars 24000] [--no-redact] [--json]` | `path#Lstart-Lend`・`path:line`・見出しセクションの安全な読み取り専用取得 |
+| `mboost graph [--note NOTE] [--depth 1\|2] [--no-mentions] [--no-redact] [--mermaid] [--json]` | 読み取り専用メモリグラフ（`link`/`wikilink`/`citation`/エンティティ `mention`・ハブ/孤立・Mermaid） |
 | `mboost doctor [--out] [--today] [--include-bank] [--similarity-threshold 0.92] [--dormant-days 45] [--max-entry-chars 300] [--no-index] [--json]` | 6 カテゴリ総合診断・0〜100 スコア・非破壊の修正提案 |
 | `mboost lint [--out] [--today] [--only-action] [--only-open] [--heuristics] [--include-bank] [--no-ack] [--json]` | 規約ベース `⏳ OPEN` / `✅ DONE` 鮮度リント（日英 `--heuristics` 対応） |
 | `mboost lint-ack {list\|add\|remove/rm}` | `.mboost/lint-ack.json` で候補を無視・スヌーズ（v2 SHA-256 キー） |
@@ -172,17 +188,18 @@ $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 
 ---
 
-## MCP サーバー（読み取り専用 5 ツール）
+## MCP サーバー（読み取り専用 6 ツール）
 
-`mboost mcp --root /path/to/your-workspace` は JSON-RPC 2.0（プロトコル `2025-11-25`〜`2024-11-05`）に対応し、プロセス内で ONNX セッションを再利用します。全ツールが `readOnlyHint: true`・`destructiveHint: false`・`idempotentHint: true`・`openWorldHint: false` を宣言します。
+`mboost mcp --root /path/to/your-workspace` は JSON-RPC 2.0（プロトコル `2025-11-25`〜`2024-11-05`）に対応し、プロセス内で ONNX セッションを再利用します。全ツールが `readOnlyHint: true`・`destructiveHint: false`・`idempotentHint: true`・`openWorldHint: false` を宣言します。未初期化ワークスペースでも初回 `memory_search`（`refresh: true`）で `.mboost/index.db` を自動生成します。
 
 | ツール | 用途 |
 |---|---|
-| `memory_search` | ハイブリッド / FTS のみ検索（フィルタ・自動リフレッシュ・既定 `redact: true`） |
+| `memory_search` | ハイブリッド / FTS のみ検索（フィルタ・自動初期化/自動リフレッシュ・既定 `redact: true`） |
 | `memory_get` | 安全な引用・セクション読み出し（既定 `redact: true`） |
 | `memory_lint` | 鮮度リント（`⏳ OPEN` / `✅ DONE`、任意ヒューリスティック、健全性指標） |
 | `memory_status` | 索引鮮度・任意 FTS5 整合性検査・キャッシュ・Muse 健全性 |
-| `memory_doctor` | 6 カテゴリ総合ドクター（`score`, `grade`, `summary`, `findings`） |
+| `memory_doctor` | 6 カテゴリ総合ドクター（`score`, `grade`, `summary`, `findings`、キャッシュ済み埋め込み意味的重複対応） |
+| `memory_graph` | 読み取り専用メモリグラフ（`link`/`wikilink`/`citation`/エンティティ `mention`・1〜2 ホップ BFS・Mermaid・既定 `redact: true`） |
 
 設定例: [`integrations/muse/mcp-config.example.json`](integrations/muse/mcp-config.example.json)。
 
@@ -214,7 +231,7 @@ $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 
 ### 既知の制限
 
-- `mboost doctor` の重複検出は現在、ONNX 不要の文字 3-gram Jaccard（`>= 0.8`、上限 4,000 エントリ）で動作します。
+- `mboost doctor` の重複検出はオフラインの文字 3-gram Jaccard（`>= 0.8`、上限 4,000 エントリ）に加え、ハイブリッド `index.db` が存在する場合はキャッシュ済み埋め込みによる多言語コサイン重複検査を実行します（`--no-index` で無効、上限 2,000 チャンク、ONNX 取得なし）。
 - 単一ユーザー・ローカル UTF-8 POSIX 環境・最大約 50,000 チャンクを想定しています。
 - 事前ビルド済みバイナリの静的リンク ONNX ランタイム対象は `aarch64-apple-darwin`・`x86_64-unknown-linux-gnu` です（`ort 2.0.0-rc.15` は `x86_64-apple-darwin` / `aarch64-unknown-linux-gnu` 向け事前ビルドを配布していません）。
 
