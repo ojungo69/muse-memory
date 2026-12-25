@@ -7,7 +7,7 @@
 #   docker run --rm -i -v "$PWD":/workspace <image>
 # For read-only workspace mounts, pass `-e MBOOST_DATA_DIR=/tmp/.mboost`.
 
-FROM rust:1-bookworm AS builder
+FROM rust:1-trixie AS builder
 
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
@@ -16,7 +16,7 @@ COPY integrations ./integrations
 
 RUN cargo build --release --locked --bin mboost --bin muse-memory
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 LABEL io.modelcontextprotocol.server.name="io.github.ojungo69/muse-memory" \
       org.opencontainers.image.source="https://github.com/ojungo69/muse-memory" \
