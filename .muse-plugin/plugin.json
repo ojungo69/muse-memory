@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "name": "muse-memory",
+  "displayName": "muse-memory",
+  "version": "1.1.0",
+  "description": "Strictly read-only single-binary Rust companion for Meta Muse Markdown memories: multilingual hybrid search, offline FTS5, memory graph, 6-category doctor, and default-on secret redaction.",
+  "compat": {
+    "manifestDir": ".muse-plugin",
+    "source": "native"
+  },
+  "capabilities": {
+    "commands": [],
+    "hooks": [],
+    "mcpServers": [
+      {
+        "id": "muse-memory",
+        "transport": "stdio",
+        "command": ["mboost", "mcp"]
+      }
+    ],
+    "reminders": [],
+    "skills": [
+      {
+        "id": "muse-memory",
+        "path": "integrations/muse/SKILL.md",
+        "enabledDefault": true
+      }
+    ]
+  }
+}

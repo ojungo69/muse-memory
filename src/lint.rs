@@ -421,7 +421,12 @@ pub fn collect_status(cfg: &AppConfig, check_fts: bool, today: Option<NaiveDate>
             .unwrap_or_default()
     };
     let (missing, residue) = (str_list("missing"), str_list("residue"));
-    if !missing.is_empty() {
+    let is_fts_only_idx = idx_st
+        .as_ref()
+        .and_then(|st| st.get("model_name"))
+        .and_then(Value::as_str)
+        == Some(crate::db::FTS_ONLY_MODEL_NAME);
+    if !missing.is_empty() && !is_fts_only_idx {
         warnings.push(format!("model-cache missing: {}", missing.join(", ")));
     }
     if !residue.is_empty() {

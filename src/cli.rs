@@ -1,5 +1,5 @@
 //! CLI entry point (`mboost` / `muse-memory`):
-//! index / search / get / models / lint / lint-ack / status / doctor / init / connect / bench / mcp
+//! index / search / get / graph / models / lint / lint-ack / status / doctor / init / connect / bench / mcp
 //! + shared `--out` read-only corpus guard.
 
 use std::ffi::OsString;
@@ -19,6 +19,7 @@ use crate::db::{self, IndexOptions};
 use crate::doctor::{self, DoctorOptions};
 use crate::embeddings;
 use crate::error::{Error, Result};
+use crate::graph::{self, GraphOptions};
 use crate::lint::{self, LintOptions};
 use crate::mcp;
 use crate::redact;
@@ -70,6 +71,9 @@ enum Command {
         /// Rebuild the index from scratch via atomic staging
         #[arg(long)]
         full: bool,
+        /// Build/update an offline FTS5-only index with zero model downloads
+        #[arg(long)]
+        fts_only: bool,
     },
     /// Hybrid search (dual FTS5 + script-aware IDF + local ONNX embeddings)
     Search {
@@ -220,9 +224,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Bootstrap workspace: inspect corpus, build index (unless --fts-only), and run doctor
+    /// Bootstrap workspace: inspect corpus, build index (hybrid or --fts-only), and run doctor
     Init {
-        /// Skip ONNX model download and indexing; run corpus discovery + doctor only
+        /// Build an offline FTS5-only index with zero model downloads instead of hybrid ONNX
         #[arg(long)]
         fts_only: bool,
         /// Override local calendar date (YYYY-MM-DD) for doctor check
@@ -253,6 +257,27 @@ enum Command {
         #[arg(long)]
         hybrid: bool,
         /// Output benchmark results as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect read-only Markdown memory graph (links, wikilinks, citations, entity mentions)
+    Graph {
+        /// Focus subgraph around a note (rel path, stem, title, or alias)
+        #[arg(long, value_name = "NOTE")]
+        note: Option<String>,
+        /// BFS hop radius when --note is set (1 or 2)
+        #[arg(long, default_value_t = 1)]
+        depth: usize,
+        /// Disable inferred entity-title / alias mention edges
+        #[arg(long)]
+        no_mentions: bool,
+        /// Disable default secret redaction on edge snippets
+        #[arg(long)]
+        no_redact: bool,
+        /// Output Mermaid flowchart LR syntax
+        #[arg(long)]
+        mermaid: bool,
+        /// Output graph report as JSON
         #[arg(long)]
         json: bool,
     },
@@ -488,12 +513,13 @@ fn load_cfg(common: &CommonConfigArgs) -> std::result::Result<AppConfig, CliExit
     config::load_config(&opts).map_err(|e| CliExit::err(2, format!("config error: {e}")))
 }
 
-fn cmd_index(full: bool, cfg: &AppConfig) -> CliResult {
+fn cmd_index(full: bool, fts_only: bool, cfg: &AppConfig) -> CliResult {
     db::index_files(&IndexOptions {
         cfg,
         full,
         verbose: true,
         refresh_only: false,
+        fts_only,
         embed_fn: None,
     })
     .map(|_| ())
@@ -603,6 +629,7 @@ fn cmd_search(
                     full: false,
                     verbose: false,
                     refresh_only: true,
+                    fts_only: false,
                     embed_fn: None,
                 })
                 .map_err(|e| {
@@ -1266,43 +1293,56 @@ fn cmd_status(check_fts: bool, json_out: bool, cfg: &AppConfig) -> CliResult {
                 .unwrap_or("locked");
             format!(", FTS=SKIP({reason})")
         };
+        let model_label = if idx_st["model_name"].as_str() == Some(db::FTS_ONLY_MODEL_NAME) {
+            "fts-only, no model".to_string()
+        } else {
+            format!(
+                "{} {}d",
+                idx_st["model_name"].as_str().unwrap_or(""),
+                idx_st["dim"].as_u64().unwrap_or(0)
+            )
+        };
         out.push_str(&format!(
-            "index: {} chunks ({} {}d, {:.1} MiB, query-cache={}{fts_p}) — {fresh}\n",
+            "index: {} chunks ({model_label}, {:.1} MiB, query-cache={}{fts_p}) — {fresh}\n",
             idx_st["chunks"].as_i64().unwrap_or(0),
-            idx_st["model_name"].as_str().unwrap_or(""),
-            idx_st["dim"].as_u64().unwrap_or(0),
             idx_st["size_bytes"].as_u64().unwrap_or(0) as f64 / (1024.0 * 1024.0),
             idx_st["embed_cache"].as_i64().unwrap_or(0),
         ));
     }
 
-    let missing: Vec<&str> = cache_st["missing"]
-        .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    let residue_len = cache_st["residue"].as_array().map_or(0, Vec::len);
-    let mut cn: Vec<String> = Vec::new();
-    if !missing.is_empty() {
-        cn.push(format!("missing={}", missing.join(",")));
-    }
-    if residue_len > 0 {
-        cn.push(format!("residue={residue_len}"));
-    }
-    let cn_s = if cn.is_empty() {
-        String::new()
+    let is_fts_only_idx =
+        idx_st.get("model_name").and_then(Value::as_str) == Some(db::FTS_ONLY_MODEL_NAME);
+    if is_fts_only_idx {
+        out.push_str("model-cache: skipped (fts-only index; no model required)\n");
     } else {
-        format!(" ({})", cn.join("; "))
-    };
-    out.push_str(&format!(
-        "model-cache: {} ({}, {:.1} MiB){cn_s}\n",
-        if cache_st["ok"].as_bool().unwrap_or(false) {
-            "OK"
+        let missing: Vec<&str> = cache_st["missing"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let residue_len = cache_st["residue"].as_array().map_or(0, Vec::len);
+        let mut cn: Vec<String> = Vec::new();
+        if !missing.is_empty() {
+            cn.push(format!("missing={}", missing.join(",")));
+        }
+        if residue_len > 0 {
+            cn.push(format!("residue={residue_len}"));
+        }
+        let cn_s = if cn.is_empty() {
+            String::new()
         } else {
-            "WARN"
-        },
-        cache_st["model_key"].as_str().unwrap_or(""),
-        cache_st["size_bytes"].as_u64().unwrap_or(0) as f64 / (1024.0 * 1024.0),
-    ));
+            format!(" ({})", cn.join("; "))
+        };
+        out.push_str(&format!(
+            "model-cache: {} ({}, {:.1} MiB){cn_s}\n",
+            if cache_st["ok"].as_bool().unwrap_or(false) {
+                "OK"
+            } else {
+                "WARN"
+            },
+            cache_st["model_key"].as_str().unwrap_or(""),
+            cache_st["size_bytes"].as_u64().unwrap_or(0) as f64 / (1024.0 * 1024.0),
+        ));
+    }
 
     if ack_info["ok"].as_bool().unwrap_or(false) {
         out.push_str(&format!(
@@ -1436,22 +1476,19 @@ fn cmd_init(
     let today = parse_strict_today(today_raw.as_deref())?;
     let files = chunking::target_files(cfg);
 
-    let (index_summary, index_note) = if fts_only {
-        (
-            None,
-            Some("Skipped ONNX model download and index build (--fts-only). Run `mboost index` when ready for hybrid search.".to_string()),
-        )
-    } else {
-        let summary = db::index_files(&IndexOptions {
-            cfg,
-            full: false,
-            verbose: false,
-            refresh_only: false,
-            embed_fn: None,
-        })
-        .map_err(|e| CliExit::err(1, format!("init index error: {e}")))?;
-        (Some(summary), None)
-    };
+    let summary = db::index_files(&IndexOptions {
+        cfg,
+        full: false,
+        verbose: false,
+        refresh_only: false,
+        fts_only,
+        embed_fn: None,
+    })
+    .map_err(|e| CliExit::err(1, format!("init index error: {e}")))?;
+    let index_summary = Some(summary);
+    let index_note: Option<String> = fts_only.then(|| {
+        "Offline FTS5-only index built with zero model download. Run `mboost index` when ready for hybrid ONNX search.".to_string()
+    });
 
     let report = doctor::run_doctor(
         cfg,
@@ -1488,10 +1525,17 @@ fn cmd_init(
         ),
     ];
     if let Some(ref s) = index_summary {
-        out.push(format!(
-            "index: built {} chunks across {} file(s) (model={})",
-            s.total_chunks, s.files_total, s.model_key
-        ));
+        if s.model_key == db::FTS_ONLY_MODEL_NAME {
+            out.push(format!(
+                "index: built {} chunks across {} file(s) (fts-only; zero model download)",
+                s.total_chunks, s.files_total
+            ));
+        } else {
+            out.push(format!(
+                "index: built {} chunks across {} file(s) (model={})",
+                s.total_chunks, s.files_total, s.model_key
+            ));
+        }
     } else if let Some(ref note) = index_note {
         out.push(format!("index: {note}"));
     }
@@ -1545,6 +1589,43 @@ fn cmd_bench(iterations: usize, hybrid: bool, json_out: bool, cfg: &AppConfig) -
     }
 }
 
+fn cmd_graph(
+    note: Option<String>,
+    depth: usize,
+    no_mentions: bool,
+    no_redact: bool,
+    mermaid: bool,
+    json_out: bool,
+    cfg: &AppConfig,
+) -> CliResult {
+    let report = graph::build_graph(
+        cfg,
+        &GraphOptions {
+            note,
+            depth,
+            include_mentions: !no_mentions,
+            redact: !no_redact,
+        },
+    )
+    .map_err(|e| match e {
+        Error::Invalid(m) => CliExit::err(2, format!("graph error: {m}")),
+        Error::NotFound(m) => CliExit::err(1, format!("graph error: {m}")),
+        other => CliExit::err(1, format!("graph error: {other}")),
+    })?;
+    let rendered = if json_out {
+        graph::render_graph_json(&report)
+    } else if mermaid {
+        graph::render_graph_mermaid(&report)
+    } else {
+        graph::render_graph_markdown(&report)
+    };
+    if rendered.ends_with('\n') {
+        write_stdout(&rendered)
+    } else {
+        writeln_stdout(&rendered)
+    }
+}
+
 fn cmd_mcp(cfg: &AppConfig) -> CliResult {
     mcp::serve_stdio(cfg).map_err(|e| match e {
         Error::Io(ioe) => CliExit::from_io(ioe),
@@ -1578,7 +1659,7 @@ where
     };
 
     let res = match cli.command {
-        Command::Index { full } => cmd_index(full, &cfg),
+        Command::Index { full, fts_only } => cmd_index(full, fts_only, &cfg),
         Command::Search {
             query,
             limit,
@@ -1685,6 +1766,14 @@ where
             hybrid,
             json,
         } => cmd_bench(iterations, hybrid, json, &cfg),
+        Command::Graph {
+            note,
+            depth,
+            no_mentions,
+            no_redact,
+            mermaid,
+            json,
+        } => cmd_graph(note, depth, no_mentions, no_redact, mermaid, json, &cfg),
         Command::Mcp => cmd_mcp(&cfg),
     };
 

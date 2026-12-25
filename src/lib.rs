@@ -12,6 +12,7 @@ pub mod db;
 pub mod doctor;
 pub mod embeddings;
 pub mod error;
+pub mod graph;
 pub mod lint;
 pub mod mcp;
 pub mod redact;

@@ -69,6 +69,7 @@ jobs:
           cp README.md README.ja.md LICENSE mboost.toml.example "${STAGE_DIR}/"
           cp -R integrations "${STAGE_DIR}/integrations"
           cp -R assets "${STAGE_DIR}/assets"
+          cp -R .muse-plugin "${STAGE_DIR}/.muse-plugin"
 
           tar -czf "dist/${ARCHIVE}" -C dist "${PKG}"
 

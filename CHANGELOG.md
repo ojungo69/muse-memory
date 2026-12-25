@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0 (2026-12-25)
+
+- **True zero-model offline mode (`--fts-only` indexing)**:
+  - Added `mboost init --fts-only` and `mboost index --fts-only`, building a full dual-FTS5 SQLite v5 index (`model_name = "fts-only"`, `dim = 0`, `pooling = "none"`) with zero ONNX calls and zero Hugging Face downloads.
+  - Refuses accidental incremental downgrade of a hybrid index without `--full`; seamlessly upgrades `fts-only` → hybrid when running `mboost index` without `--fts-only`.
+  - `mboost status` suppresses false `model-cache missing` warnings for `fts-only` indexes and displays `(fts-only, no model)`.
+  - MCP `memory_search` with `fts_only: true` and `refresh: true` auto-initializes and incrementally refreshes offline `fts-only` indexes without requiring ONNX.
+- **Read-only Markdown memory graph (`mboost graph` & MCP `memory_graph`)**:
+  - Zero-dependency graph builder (`src/graph.rs`) extracting Markdown `link`, `wikilink`, `citation` (`path.md#Lstart-Lend`), and entity `mention` edges (with CJK >= 2 / ASCII >= 3 word-boundary guards).
+  - Focus any note by path, stem, title, or YAML alias (`--note "アレックス" --depth 1|2`), inspect hubs/orphans, export Mermaid (`--mermaid`) or JSON (`--json`), with default-on secret redaction on edge snippets.
+- **Semantic cached-embedding duplicate detection in `mboost doctor`**:
+  - Wired `DoctorOptions.use_index` and `similarity_threshold` (default `0.92`) to detect cross-language semantic duplicates from cached `index.db` vectors (read-only, capped at 2,000 chunks, masked/redacted previews, graceful skip on missing/`fts-only`/locked DBs).
+- **Ecosystem & Showcase**:
+  - Added native Meta Muse Code plugin manifest (`.muse-plugin/plugin.json`, also packaged inside release tarballs).
+  - Added self-contained dark terminal showcase SVG (`assets/demo.svg`) and updated `README.md` / `README.ja.md` / `server.json` / `integrations/muse/SKILL.md`.
+
 ## 1.0.1 (2026-12-25)
 
 - **Official MCP Registry & MCPB bundles**:

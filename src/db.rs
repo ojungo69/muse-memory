@@ -22,6 +22,7 @@ use crate::error::{Error, Result};
 
 pub const BUSY_TIMEOUT_MS: u64 = 10_000;
 pub const WAL_DEFER_PAGES: u32 = 4000;
+pub const FTS_ONLY_MODEL_NAME: &str = "fts-only";
 
 /// Full Unicode casefolding (matches Python `str.casefold()`).
 pub fn casefold(text: &str) -> String {
@@ -431,6 +432,24 @@ pub fn init_db(
     full: bool,
     preserve_journal_mode: bool,
 ) -> Result<()> {
+    init_db_with_meta(
+        conn,
+        &spec.name,
+        spec.dim,
+        &spec.pooling,
+        full,
+        preserve_journal_mode,
+    )
+}
+
+fn init_db_with_meta(
+    conn: &Connection,
+    model_name: &str,
+    dim: usize,
+    pooling: &str,
+    full: bool,
+    preserve_journal_mode: bool,
+) -> Result<()> {
     if conn.is_autocommit() && !preserve_journal_mode {
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
     }
@@ -464,9 +483,9 @@ pub fn init_db(
     let mut stmt = conn.prepare("INSERT OR REPLACE INTO index_meta(key, value) VALUES (?,?)")?;
     for (k, v) in [
         ("schema_version", SCHEMA_VERSION.to_string()),
-        ("model_name", spec.name.clone()),
-        ("dim", spec.dim.to_string()),
-        ("pooling", spec.pooling.clone()),
+        ("model_name", model_name.to_string()),
+        ("dim", dim.to_string()),
+        ("pooling", pooling.to_string()),
     ] {
         stmt.execute(params![k, v])?;
     }
@@ -773,6 +792,8 @@ pub struct IndexOptions<'a> {
     pub verbose: bool,
     /// Incremental refresh only; never turns into a rebuild (schema/model mismatch is returned as `Error::Schema`).
     pub refresh_only: bool,
+    /// Build or update a lexical-only index (`model_name = "fts-only"`, empty embeddings) without ONNX or network access.
+    pub fts_only: bool,
     /// Test/offline injection point; `None` uses the local ONNX embedder.
     pub embed_fn: Option<EmbedFn<'a>>,
 }
@@ -833,18 +854,28 @@ impl Drop for StageCleanup {
     }
 }
 
+fn fts_only_downgrade_err(existing_model: &str) -> Error {
+    Error::Schema(format!(
+        "Existing index uses hybrid model '{existing_model}'; pass `--full` to rebuild as fts-only or omit `--fts-only` to keep hybrid vectors."
+    ))
+}
+
 pub fn index_files(opts: &IndexOptions) -> Result<IndexSummary> {
     index_files_ext(opts, &IndexOverrides::default())
 }
 
 pub fn index_files_ext(opts: &IndexOptions, ov: &IndexOverrides) -> Result<IndexSummary> {
     let owned_spec;
-    let sp = match ov.spec {
-        Some(s) => s,
-        None => {
-            owned_spec = opts.cfg.model_spec()?;
-            &owned_spec
-        }
+    let sp: Option<&ModelSpec> = if opts.fts_only {
+        None
+    } else {
+        Some(match ov.spec {
+            Some(s) => s,
+            None => {
+                owned_spec = opts.cfg.model_spec()?;
+                &owned_spec
+            }
+        })
     };
     let owned_db = opts.cfg.db_path();
     let target_db = ov.db_path.unwrap_or(&owned_db);
@@ -882,7 +913,56 @@ pub fn index_files_ext(opts: &IndexOptions, ov: &IndexOverrides) -> Result<Index
         let mut full = opts.full;
         if !full && fs_db && target_db.exists() {
             let probe = open_db_with_timeout(target_db, false, timeout_ms)?;
-            if let Err(Error::Schema(msg)) = require_current_schema(&probe, Some(sp), true, true) {
+            if opts.fts_only {
+                match require_current_schema(&probe, None, false, true) {
+                    Ok(meta) => {
+                        if !meta.is_empty() {
+                            let existing_model =
+                                meta.get("model_name").map(String::as_str).unwrap_or("");
+                            if existing_model != FTS_ONLY_MODEL_NAME {
+                                return Err(fts_only_downgrade_err(existing_model));
+                            }
+                            if meta.get("dim").map(String::as_str) != Some("0")
+                                || meta.get("pooling").map(String::as_str) != Some("none")
+                            {
+                                let msg = "Index fts-only metadata mismatch. Run `mboost index --fts-only --full` to rebuild.".to_string();
+                                drop(probe);
+                                if opts.refresh_only {
+                                    return Err(Error::Schema(msg));
+                                }
+                                if opts.verbose {
+                                    println!("index: {msg} -> switching to staged full rebuild");
+                                }
+                                full = true;
+                            }
+                        }
+                    }
+                    Err(Error::Schema(msg)) => {
+                        if has_table(&probe, "index_meta").unwrap_or(false)
+                            && let Ok(Some(existing_model)) = probe
+                                .query_row(
+                                    "SELECT value FROM index_meta WHERE key='model_name'",
+                                    [],
+                                    |r| r.get::<_, String>(0),
+                                )
+                                .optional()
+                            && !existing_model.is_empty()
+                            && existing_model != FTS_ONLY_MODEL_NAME
+                        {
+                            return Err(fts_only_downgrade_err(&existing_model));
+                        }
+                        drop(probe);
+                        if opts.refresh_only {
+                            return Err(Error::Schema(msg));
+                        }
+                        if opts.verbose {
+                            println!("index: {msg} -> switching to staged full rebuild");
+                        }
+                        full = true;
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else if let Err(Error::Schema(msg)) = require_current_schema(&probe, sp, true, true) {
                 drop(probe);
                 if opts.refresh_only {
                     return Err(Error::Schema(msg));
@@ -950,7 +1030,18 @@ pub fn index_files_ext(opts: &IndexOptions, ov: &IndexOverrides) -> Result<Index
 
         let mut need_init = full;
         if !full {
-            let meta = require_current_schema(&conn, Some(sp), true, true)?;
+            let meta = if opts.fts_only {
+                let m = require_current_schema(&conn, None, false, true)?;
+                if !m.is_empty() {
+                    let existing_model = m.get("model_name").map(String::as_str).unwrap_or("");
+                    if existing_model != FTS_ONLY_MODEL_NAME {
+                        return Err(fts_only_downgrade_err(existing_model));
+                    }
+                }
+                m
+            } else {
+                require_current_schema(&conn, sp, true, true)?
+            };
             if meta.is_empty() {
                 need_init = true;
             } else {
@@ -961,7 +1052,23 @@ pub fn index_files_ext(opts: &IndexOptions, ov: &IndexOverrides) -> Result<Index
             }
         }
         if need_init {
-            init_db(&conn, sp, full, existing_fs_db && stage_guard.is_none())?;
+            if opts.fts_only {
+                init_db_with_meta(
+                    &conn,
+                    FTS_ONLY_MODEL_NAME,
+                    0,
+                    "none",
+                    full,
+                    existing_fs_db && stage_guard.is_none(),
+                )?;
+            } else {
+                init_db(
+                    &conn,
+                    sp.expect("model spec required for hybrid index"),
+                    full,
+                    existing_fs_db && stage_guard.is_none(),
+                )?;
+            }
         }
 
         let memory_file_rel = opts
@@ -1125,28 +1232,35 @@ pub fn index_files_ext(opts: &IndexOptions, ov: &IndexOverrides) -> Result<Index
 
         let mut new_blobs: HashMap<String, Vec<u8>> = HashMap::new();
         if !miss_keys.is_empty() {
-            let texts: Vec<String> = miss_keys.iter().map(|k| miss_texts[k].clone()).collect();
-            let vecs = match opts.embed_fn {
-                Some(f) => f(&texts)?,
-                None => embeddings::embed_texts(&texts, Role::Passage, opts.cfg)?,
-            };
-            if vecs.len() != miss_keys.len() {
-                return Err(Error::invalid(format!(
-                    "embed_fn returned {} vectors for {} chunks",
-                    vecs.len(),
-                    miss_keys.len()
-                )));
-            }
-            for (k, v) in miss_keys.iter().zip(vecs) {
-                let normed = embeddings::normalize_vector(&v);
-                if normed.len() != sp.dim {
+            if opts.fts_only {
+                for k in &miss_keys {
+                    new_blobs.insert(k.clone(), Vec::new());
+                }
+            } else {
+                let sp = sp.expect("model spec required for hybrid index");
+                let texts: Vec<String> = miss_keys.iter().map(|k| miss_texts[k].clone()).collect();
+                let vecs = match opts.embed_fn {
+                    Some(f) => f(&texts)?,
+                    None => embeddings::embed_texts(&texts, Role::Passage, opts.cfg)?,
+                };
+                if vecs.len() != miss_keys.len() {
                     return Err(Error::invalid(format!(
-                        "Embedding dimension mismatch: expected {}, got {}",
-                        sp.dim,
-                        normed.len()
+                        "embed_fn returned {} vectors for {} chunks",
+                        vecs.len(),
+                        miss_keys.len()
                     )));
                 }
-                new_blobs.insert(k.clone(), vec_to_blob(&normed));
+                for (k, v) in miss_keys.iter().zip(vecs) {
+                    let normed = embeddings::normalize_vector(&v);
+                    if normed.len() != sp.dim {
+                        return Err(Error::invalid(format!(
+                            "Embedding dimension mismatch: expected {}, got {}",
+                            sp.dim,
+                            normed.len()
+                        )));
+                    }
+                    new_blobs.insert(k.clone(), vec_to_blob(&normed));
+                }
             }
         }
 
@@ -1321,7 +1435,7 @@ pub fn index_files_ext(opts: &IndexOptions, ov: &IndexOverrides) -> Result<Index
 
         if let (Some(sg), Some(tp)) = (stage_guard.as_mut(), target_path.as_ref()) {
             let target_exists = tp.exists();
-            if target_exists {
+            if target_exists && let Some(sp) = sp {
                 let (mkey, legacy_mkey, exp) =
                     (cache_model_key(sp), legacy_cache_model_key(sp), sp.dim * 4);
                 let _ = (|| -> Result<()> {
@@ -1432,10 +1546,20 @@ pub fn index_files_ext(opts: &IndexOptions, ov: &IndexOverrides) -> Result<Index
                 );
             }
         }
+        let (model, model_key, dim) = if opts.fts_only {
+            (
+                FTS_ONLY_MODEL_NAME.to_string(),
+                FTS_ONLY_MODEL_NAME.to_string(),
+                0,
+            )
+        } else {
+            let sp = sp.expect("model spec required for hybrid index");
+            (sp.name.clone(), sp.key.clone(), sp.dim)
+        };
         Ok(IndexSummary {
-            model: sp.name.clone(),
-            model_key: sp.key.clone(),
-            dim: sp.dim,
+            model,
+            model_key,
+            dim,
             files_total: current_paths.len(),
             files_indexed: todo.len(),
             files_deleted: gone_paths.len(),
@@ -1566,7 +1690,10 @@ pub fn inspect_index_status_with_spec(
     }
     let conn = open_db(db_path, false)?;
     let (meta, staleness, n_chunks, n_cache) = read_snapshot(&conn, || {
-        let meta = require_current_schema(&conn, Some(spec), true, false)?;
+        let meta = require_current_schema(&conn, Some(spec), false, false)?;
+        if meta.get("model_name").map(String::as_str) != Some(FTS_ONLY_MODEL_NAME) {
+            require_current_schema(&conn, Some(spec), true, false)?;
+        }
         let st = inspect_staleness_for(&conn, cfg, files)?;
         let nc: i64 = conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
         let ncache: i64 = if has_table(&conn, "embed_cache")? {
