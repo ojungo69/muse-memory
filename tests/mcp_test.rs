@@ -536,3 +536,82 @@ fn connect_preserves_custom_storage_and_corpus_overrides() {
     assert!(rep.codex_toml.contains("--data-dir"));
     assert!(rep.codex_toml.contains("private_notes"));
 }
+
+#[test]
+fn memory_search_auto_initializes_missing_index_only_when_allowed() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("fresh-vault");
+    std::fs::create_dir_all(root.join("memory")).unwrap();
+    std::fs::write(
+        root.join("MEMORY.md"),
+        "# Memory\n- Fresh workspace anchor alpha-token.\n",
+    )
+    .unwrap();
+    let cfg = config::load_config(&LoadOpts {
+        root: Some(root.to_string_lossy().into_owned()),
+        cwd: Some(tmp.path().to_path_buf()),
+        ..Default::default()
+    })
+    .unwrap();
+    plant_model_cache_stub(&cfg);
+    let server = McpServer::new(&cfg).with_embed_fn(&fake_embed_384);
+
+    // 1. refresh: false must fail without creating .mboost/
+    let resp_no_refresh = server
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "memory_search", "arguments": {"query": "alpha-token", "refresh": false}}
+        }))
+        .unwrap();
+    assert_eq!(resp_no_refresh["result"]["isError"], true);
+    assert!(!cfg.db_path().exists());
+
+    // 2. fts_only: true must fail without creating .mboost/
+    let resp_fts_only = server
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "memory_search", "arguments": {"query": "alpha-token", "fts_only": true}}
+        }))
+        .unwrap();
+    assert_eq!(resp_fts_only["result"]["isError"], true);
+    assert!(!cfg.db_path().exists());
+
+    // 3. Default (refresh: true, fts_only: false) creates the index and returns hits
+    let resp_ok = server
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "memory_search", "arguments": {"query": "alpha-token"}}
+        }))
+        .unwrap();
+    assert_ne!(resp_ok["result"]["isError"], true, "{resp_ok}");
+    assert!(cfg.db_path().exists());
+    let sc = &resp_ok["result"]["structuredContent"];
+    assert_eq!(sc["refreshed"], true);
+    assert!(sc["count"].as_u64().unwrap() >= 1);
+
+    // 4. Nonexistent corpus root must fail without creating .mboost/
+    let missing = tmp.path().join("does-not-exist");
+    let missing_cfg = config::load_config(&LoadOpts {
+        root: Some(missing.to_string_lossy().into_owned()),
+        cwd: Some(tmp.path().to_path_buf()),
+        ..Default::default()
+    })
+    .unwrap();
+    let missing_server = McpServer::new(&missing_cfg).with_embed_fn(&fake_embed_384);
+    let resp_missing = missing_server
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "memory_search", "arguments": {"query": "alpha-token"}}
+        }))
+        .unwrap();
+    assert_eq!(resp_missing["result"]["isError"], true);
+    assert!(!missing_cfg.data_dir.exists());
+}

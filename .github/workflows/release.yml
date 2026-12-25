@@ -50,13 +50,17 @@ jobs:
 
       - name: Package release archive and SHA-256
         shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          TARGET="${{ matrix.target }}"
           PKG="muse-memory-${TAG}-${TARGET}"
           ARCHIVE="${PKG}.tar.gz"
           STAGE_DIR="dist/${PKG}"
+          VERSION="${TAG#v}"
+          MCPB_STAGE="dist/mcpb-${TARGET}"
+          MCPB_ARCHIVE="${PKG}.mcpb"
 
           mkdir -p "${STAGE_DIR}"
           cp "target/${TARGET}/release/mboost" "${STAGE_DIR}/mboost"
@@ -67,12 +71,88 @@ jobs:
           cp -R assets "${STAGE_DIR}/assets"
 
           tar -czf "dist/${ARCHIVE}" -C dist "${PKG}"
+
+          case "${TARGET}" in
+            aarch64-apple-darwin) MCPB_PLATFORM="darwin" ;;
+            x86_64-unknown-linux-gnu) MCPB_PLATFORM="linux" ;;
+            *)
+              echo "Unsupported MCPB target: ${TARGET}" >&2
+              exit 1
+              ;;
+          esac
+
+          mkdir -p "${MCPB_STAGE}/server"
+          cp "target/${TARGET}/release/mboost" "${MCPB_STAGE}/server/mboost"
+          chmod +x "${MCPB_STAGE}/server/mboost"
+          cp README.md LICENSE "${MCPB_STAGE}/"
+
+          python3 - "${MCPB_STAGE}" "${VERSION}" "${MCPB_PLATFORM}" "dist/${MCPB_ARCHIVE}" <<'PY'
+          import json
+          import os
+          import sys
+          import zipfile
+
+          stage_dir, version, platform, out_path = sys.argv[1:5]
+          manifest = {
+              "$schema": "https://raw.githubusercontent.com/anthropics/mcpb/main/schemas/mcpb-manifest-v0.4.schema.json",
+              "manifest_version": "0.4",
+              "name": "muse-memory",
+              "display_name": "muse-memory",
+              "version": version,
+              "description": "Read-only Rust MCP server for Meta Muse and Markdown memories (dual FTS5 + local ONNX hybrid search and memory doctor).",
+              "author": {
+                  "name": "ojungo69",
+                  "url": "https://github.com/ojungo69",
+              },
+              "repository": {
+                  "type": "git",
+                  "url": "https://github.com/ojungo69/muse-memory",
+              },
+              "license": "MIT",
+              "compatibility": {
+                  "platforms": [platform],
+              },
+              "server": {
+                  "type": "binary",
+                  "entry_point": "server/mboost",
+                  "mcp_config": {
+                      "command": "${__dirname}/server/mboost",
+                      "args": ["mcp", "--root", "${user_config.workspace_root}"],
+                  },
+              },
+              "user_config": {
+                  "workspace_root": {
+                      "type": "directory",
+                      "title": "Workspace Root",
+                      "description": "Root directory containing MEMORY.md and memory/.",
+                      "required": True,
+                  }
+              },
+          }
+          with open(os.path.join(stage_dir, "manifest.json"), "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+
+          with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for root, dirs, files in os.walk(stage_dir):
+                  dirs.sort()
+                  for name in sorted(files):
+                      full_path = os.path.join(root, name)
+                      arcname = os.path.relpath(full_path, stage_dir)
+                      info = zipfile.ZipInfo.from_file(full_path, arcname)
+                      info.compress_type = zipfile.ZIP_DEFLATED
+                      with open(full_path, "rb") as src:
+                          zf.writestr(info, src.read())
+          PY
+
           (
             cd dist
             if command -v sha256sum >/dev/null 2>&1; then
               sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
+              sha256sum "${MCPB_ARCHIVE}" > "${MCPB_ARCHIVE}.sha256"
             else
               shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256"
+              shasum -a 256 "${MCPB_ARCHIVE}" > "${MCPB_ARCHIVE}.sha256"
             fi
           )
 
@@ -83,6 +163,8 @@ jobs:
           path: |
             dist/muse-memory-*.tar.gz
             dist/muse-memory-*.tar.gz.sha256
+            dist/muse-memory-*.mcpb
+            dist/muse-memory-*.mcpb.sha256
           if-no-files-found: error
 
   release:
@@ -104,7 +186,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release-artifacts
-          LC_ALL=C sort -k2 -- ./*.tar.gz.sha256 > SHA256SUMS.txt
+          LC_ALL=C sort -k2 -- ./*.sha256 > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -114,4 +196,102 @@ jobs:
           generate_release_notes: true
           files: |
             release-artifacts/*.tar.gz
+            release-artifacts/*.mcpb
             release-artifacts/SHA256SUMS.txt
+
+  publish-mcp-registry:
+    name: Publish to Official MCP Registry
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Update server.json with exact release hashes and verify assets
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 - "${TAG}" <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          tag = sys.argv[1]
+          version = tag.lstrip("v")
+          targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+          packages = []
+          for target in targets:
+              filename = f"muse-memory-{tag}-{target}.mcpb"
+              sha_path = os.path.join("release-artifacts", f"{filename}.sha256")
+              with open(sha_path, "r", encoding="utf-8") as f:
+                  digest = f.read().strip().split()[0].lower()
+              if len(digest) != 64:
+                  raise SystemExit(f"Invalid SHA-256 for {filename}: {digest!r}")
+              url = f"https://github.com/ojungo69/muse-memory/releases/download/{tag}/{filename}"
+              packages.append(
+                  {
+                      "registryType": "mcpb",
+                      "identifier": url,
+                      "fileSha256": digest,
+                      "transport": {"type": "stdio"},
+                  }
+              )
+
+          with open("server.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          data["version"] = version
+          data["packages"] = packages
+          with open("server.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+
+          for pkg in packages:
+              url = pkg["identifier"]
+              for attempt in range(1, 13):
+                  req = urllib.request.Request(url, method="HEAD")
+                  try:
+                      with urllib.request.urlopen(req, timeout=15) as resp:
+                          if 200 <= resp.status < 400:
+                              print(f"Verified asset {url} ({resp.status})")
+                              break
+                  except urllib.error.URLError as exc:
+                      print(f"Attempt {attempt}: {url} not ready: {exc}")
+                  if attempt == 12:
+                      raise SystemExit(f"Release asset unavailable: {url}")
+                  time.sleep(5)
+          PY
+
+      - name: Install pinned mcp-publisher
+        shell: bash
+        run: |
+          set -euo pipefail
+          MCP_PUB_ARCHIVE="mcp-publisher_linux_amd64.tar.gz"
+          MCP_PUB_SHA256="f4d61a0bff64fb829bb9be5baaa09e9d1fa3f63ada3f25d2017ce3a4109ba694"
+          curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.42/${MCP_PUB_ARCHIVE}" -o "${MCP_PUB_ARCHIVE}"
+          printf '%s  %s\n' "${MCP_PUB_SHA256}" "${MCP_PUB_ARCHIVE}" | sha256sum -c -
+          tar -xzf "${MCP_PUB_ARCHIVE}" mcp-publisher
+          rm -f "${MCP_PUB_ARCHIVE}"
+          chmod +x mcp-publisher
+
+      - name: Validate server.json
+        run: ./mcp-publisher validate server.json
+
+      - name: Authenticate via GitHub OIDC
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish to Official MCP Registry
+        run: ./mcp-publisher publish server.json
