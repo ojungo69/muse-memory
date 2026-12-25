@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="476" viewBox="0 0 880 476" role="img" aria-label="muse-memory terminal showcase: offline FTS5 init, multilingual search and memory graph, and doctor report">
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 500; fill: #8b949e; }
+      .prompt { fill: #58a6ff; font-weight: 700; }
+      .cmd { fill: #f0f6fc; font-weight: 600; }
+      .flag { fill: #79c0ff; }
+      .str { fill: #a5d6ff; }
+      .ok { fill: #3fb950; font-weight: 600; }
+      .warn { fill: #d29922; font-weight: 600; }
+      .err { fill: #f85149; font-weight: 600; }
+      .accent { fill: #d2a8ff; }
+      .path { fill: #79c0ff; }
+      .muted { fill: #8b949e; }
+      .text { fill: #c9d1d9; }
+    </style>
+  </defs>
+
+  <!-- Terminal Window -->
+  <rect x="1" y="1" width="878" height="474" rx="12" ry="12" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- macOS Titlebar -->
+  <path d="M 13 1.75 H 867 A 11.25 11.25 0 0 1 878.25 13 V 38 H 1.75 V 13 A 11.25 11.25 0 0 1 13 1.75 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="879" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="6" fill="#ff5f56"/>
+  <circle cx="42" cy="20" r="6" fill="#ffbd2e"/>
+  <circle cx="62" cy="20" r="6" fill="#27c93f"/>
+  <text x="440" y="24" text-anchor="middle" class="title">mboost — examples/corpus (read-only Markdown companion)</text>
+
+  <!-- Command 1: init (fts-only) -->
+  <text x="24" y="68" class="mono"><tspan class="prompt">$</tspan> <tspan class="cmd">mboost init</tspan> <tspan class="flag">--fts-only</tspan></text>
+  <text x="24" y="90" class="mono"><tspan class="ok">✓</tspan> <tspan class="text">Indexed 8 Markdown files (24 chunks) into </tspan><tspan class="path">.mboost/index.sqlite</tspan></text>
+  <text x="24" y="110" class="mono"><tspan class="muted">  mode: dual-FTS5 (unicode61 + trigram) · 18 ms · 0 MiB downloaded · source files untouched</tspan></text>
+
+  <line x1="24" y1="126" x2="856" y2="126" stroke="#21262d" stroke-width="1"/>
+
+  <!-- Command 2: search + graph -->
+  <text x="24" y="152" class="mono"><tspan class="prompt">$</tspan> <tspan class="cmd">mboost search</tspan> <tspan class="str">"アレックス"</tspan> <tspan class="flag">--fts-only</tspan></text>
+  <text x="24" y="174" class="mono"><tspan class="ok">1.</tspan> <tspan class="path">memory/people/alex-rivera.md#L1-L13</tspan>  <tspan class="accent">[entity]</tspan>  <tspan class="muted">aliases: Alex, アレックス</tspan></text>
+  <text x="24" y="194" class="mono"><tspan class="muted">   Staff technical writer collaborating on Project Beacon and release docs</tspan></text>
+
+  <text x="24" y="224" class="mono"><tspan class="prompt">$</tspan> <tspan class="cmd">mboost graph</tspan> <tspan class="flag">--note</tspan> <tspan class="str">"アレックス"</tspan></text>
+  <text x="24" y="246" class="mono"><tspan class="text">Focus: </tspan><tspan class="path">memory/people/alex-rivera.md</tspan> <tspan class="muted">(Alex Rivera · 3 nodes, 2 edges, depth 1)</tspan></text>
+  <text x="24" y="266" class="mono"><tspan class="muted">  ← </tspan><tspan class="path">memory/2026-10-20.md:11</tspan>  <tspan class="accent">[mention]</tspan>  <tspan class="text">Drafted initial outline for Project Beacon with Alex Rivera</tspan></text>
+  <text x="24" y="286" class="mono"><tspan class="muted">  ← </tspan><tspan class="path">memory/2026-11-29.md:5</tspan>   <tspan class="accent">[mention]</tspan>  <tspan class="text">Project Beacon review finished with Alex Rivera; merged</tspan></text>
+
+  <line x1="24" y1="302" x2="856" y2="302" stroke="#21262d" stroke-width="1"/>
+
+  <!-- Command 3: doctor -->
+  <text x="24" y="328" class="mono"><tspan class="prompt">$</tspan> <tspan class="cmd">mboost doctor</tspan></text>
+  <text x="24" y="350" class="mono"><tspan class="text">Score: </tspan><tspan class="warn">75/100 (grade C)</tspan>  <tspan class="muted">· 1 error, 2 warnings, 0 info · read-only scan</tspan></text>
+  <text x="24" y="374" class="mono"><tspan class="err">  ERROR</tspan>  <tspan class="text">secret_exposure</tspan>   <tspan class="path">memory/2026-11-29.md:8</tspan>  <tspan class="muted">possible github_token (</tspan><tspan class="err">ghp_****</tspan><tspan class="muted">) stored</tspan></text>
+  <text x="24" y="394" class="mono"><tspan class="warn">  WARN </tspan>  <tspan class="text">broken_links</tspan>      <tspan class="path">MEMORY.md:10</tspan>            <tspan class="muted">wiki link [[archive-policy]] unmatched</tspan></text>
+  <text x="24" y="414" class="mono"><tspan class="warn">  WARN </tspan>  <tspan class="text">rule_drift</tspan>        <tspan class="path">MEMORY.md:15</tspan>            <tspan class="muted">temporary instruction looks permanent</tspan></text>
+  <text x="24" y="438" class="mono"><tspan class="muted">  fix: rotate masked credentials, repair broken links, and scope temporary rules (zero edits made)</tspan></text>
+</svg>
