@@ -76,7 +76,17 @@ impl AckEntry {
         let created_at = opt_string(&mut m, "created_at").unwrap_or_default();
         let heading_path = opt_string(&mut m, "heading_path");
         let occurrence = m.remove("occurrence").and_then(|v| v.as_u64());
-        AckEntry { id: entry_id, path, text, reason, until, created_at, heading_path, occurrence, extra: m }
+        AckEntry {
+            id: entry_id,
+            path,
+            text,
+            reason,
+            until,
+            created_at,
+            heading_path,
+            occurrence,
+            extra: m,
+        }
     }
 }
 
@@ -93,7 +103,11 @@ pub fn normpath(p: &str) -> String {
     if p.is_empty() {
         return ".".into();
     }
-    let initial_slashes = if p.starts_with("//") && !p.starts_with("///") { 2 } else { usize::from(p.starts_with('/')) };
+    let initial_slashes = if p.starts_with("//") && !p.starts_with("///") {
+        2
+    } else {
+        usize::from(p.starts_with('/'))
+    };
     let mut out: Vec<&str> = vec![];
     for comp in p.split('/') {
         if comp.is_empty() || comp == "." {
@@ -111,16 +125,33 @@ pub fn normpath(p: &str) -> String {
 
 fn norm_rel(path: &str) -> String {
     let raw = path.trim();
-    if raw.is_empty() { String::new() } else { normpath(raw).replace('\\', "/") }
+    if raw.is_empty() {
+        String::new()
+    } else {
+        normpath(raw).replace('\\', "/")
+    }
 }
 
 /// v2 ack key: `hex(sha256("v2\0<norm path>\0<heading_path>\0<occurrence>\0<stripped line>"))[:16]`.
-pub fn ack_key(path: &str, text: &str, heading_path: Option<&str>, occurrence: usize) -> Result<String> {
+pub fn ack_key(
+    path: &str,
+    text: &str,
+    heading_path: Option<&str>,
+    occurrence: usize,
+) -> Result<String> {
     if occurrence < 1 {
-        return Err(Error::invalid(format!("occurrence must be >= 1, got {occurrence}")));
+        return Err(Error::invalid(format!(
+            "occurrence must be >= 1, got {occurrence}"
+        )));
     }
     let hp = heading_path.map(str::trim).unwrap_or("");
-    let payload = format!("v2\0{}\0{}\0{}\0{}", norm_rel(path), hp, occurrence, text.trim());
+    let payload = format!(
+        "v2\0{}\0{}\0{}\0{}",
+        norm_rel(path),
+        hp,
+        occurrence,
+        text.trim()
+    );
     let digest = Sha256::digest(payload.as_bytes());
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     Ok(hex[..16].to_string())
@@ -200,7 +231,9 @@ pub fn parse_until_date(until: Option<&str>) -> Result<Option<String>> {
     let Some(u) = until else { return Ok(None) };
     let raw = u.trim();
     if raw.is_empty() {
-        return Err(Error::invalid("--until cannot be empty (specify YYYY-MM-DD)"));
+        return Err(Error::invalid(
+            "--until cannot be empty (specify YYYY-MM-DD)",
+        ));
     }
     match parse_iso_date(raw) {
         Some(d) => Ok(Some(d.format("%Y-%m-%d").to_string())),
@@ -210,7 +243,10 @@ pub fn parse_until_date(until: Option<&str>) -> Result<Option<String>> {
 
 fn reject_symlink(path: &Path) -> Result<()> {
     if path.is_symlink() {
-        return Err(Error::AckLoad(format!("Symlinks are not allowed for lint-ack file: {}", path.display())));
+        return Err(Error::AckLoad(format!(
+            "Symlinks are not allowed for lint-ack file: {}",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -243,7 +279,10 @@ pub fn load_acks(path: &Path, strict: bool) -> Result<Acks> {
         _ => None,
     };
     let Some(entries) = entries else {
-        return fail(format!("Invalid lint-ack format ({}): entries is not an object", path.display()));
+        return fail(format!(
+            "Invalid lint-ack format ({}): entries is not an object",
+            path.display()
+        ));
     };
     let mut out = Acks::new();
     for (k, v) in entries {
@@ -252,7 +291,10 @@ pub fn load_acks(path: &Path, strict: bool) -> Result<Acks> {
                 out.insert(k.clone(), AckEntry::from_map(k, m.clone()));
             }
             _ => {
-                let msg = format!("Invalid lint-ack format ({}): entry {k:?} is not an object", path.display());
+                let msg = format!(
+                    "Invalid lint-ack format ({}): entry {k:?} is not an object",
+                    path.display()
+                );
                 if strict {
                     return Err(Error::AckLoad(msg));
                 }
@@ -272,7 +314,11 @@ pub fn save_acks(entries: &Acks, path: &Path) -> Result<()> {
 
 /// Lock, strictly load, apply `f`, and save when `f` reports a change. `None` when the store directory is missing and
 /// `create_parent` is false.
-fn mutate_acks<T>(target: &Path, create_parent: bool, f: impl FnOnce(&mut Acks) -> (bool, T)) -> Result<Option<T>> {
+fn mutate_acks<T>(
+    target: &Path,
+    create_parent: bool,
+    f: impl FnOnce(&mut Acks) -> (bool, T),
+) -> Result<Option<T>> {
     reject_symlink(target)?;
     config::with_file_lock(target, create_parent, |locked| {
         if !locked {
@@ -313,7 +359,11 @@ pub fn add_ack(ack_file: &Path, ack_id: &str, opts: &AddAckOpts) -> Result<AckEn
         text: opts.text.trim().to_string(),
         reason: reason.to_string(),
         until: parse_until_date(opts.until)?,
-        created_at: opts.today.unwrap_or_else(today_local).format("%Y-%m-%d").to_string(),
+        created_at: opts
+            .today
+            .unwrap_or_else(today_local)
+            .format("%Y-%m-%d")
+            .to_string(),
         heading_path: (!hp.is_empty()).then(|| hp.to_string()),
         occurrence: opts.occurrence.filter(|o| *o > 1).map(|o| o as u64),
         extra: Map::new(),
@@ -340,8 +390,11 @@ pub fn remove_ack(ack_file: &Path, ack_id: &str) -> Result<Option<AckEntry>> {
 pub fn prune_expired_acks(ack_file: &Path, today: Option<NaiveDate>) -> Result<usize> {
     let reference = today.unwrap_or_else(today_local);
     Ok(mutate_acks(ack_file, false, |entries| {
-        let expired: Vec<String> =
-            entries.iter().filter(|(_, v)| !is_ack_active(v, reference)).map(|(k, _)| k.clone()).collect();
+        let expired: Vec<String> = entries
+            .iter()
+            .filter(|(_, v)| !is_ack_active(v, reference))
+            .map(|(k, _)| k.clone())
+            .collect();
         for k in &expired {
             entries.remove(k);
         }
@@ -386,30 +439,50 @@ pub struct ResolvedAck {
 
 fn join_target(root: &Path, raw: &str) -> PathBuf {
     let p = Path::new(raw);
-    if p.is_absolute() { p.to_path_buf() } else { root.join(p) }
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root.join(p)
+    }
 }
 
 /// Resolve a 1-based `line_no` of `target_path` (relative to `root` or absolute) to its ack key.
 pub fn resolve_line_ack(root: &Path, target_path: &str, line_no: usize) -> Result<ResolvedAck> {
     if line_no == 0 {
-        return Err(Error::invalid(format!("line number must be >= 1, got {line_no}")));
+        return Err(Error::invalid(format!(
+            "line number must be >= 1, got {line_no}"
+        )));
     }
     let p = join_target(root, target_path.trim());
     if !p.is_file() {
-        return Err(Error::NotFound(format!("Target file not found: {}", p.display())));
+        return Err(Error::NotFound(format!(
+            "Target file not found: {}",
+            p.display()
+        )));
     }
     let lines = chunking::read_note_lines(&p)?;
     if line_no > lines.len() {
-        return Err(Error::invalid(format!("{target_path} has only {} lines (requested: {line_no})", lines.len())));
+        return Err(Error::invalid(format!(
+            "{target_path} has only {} lines (requested: {line_no})",
+            lines.len()
+        )));
     }
     let rp = canon_rel(&p, root);
     for c in iter_line_ack_contexts(&lines) {
         if c.line_no == line_no {
             let id = ack_key(&rp, &c.line, Some(&c.heading_path), c.occurrence)?;
-            return Ok(ResolvedAck { id, path: rp, text: c.line, heading_path: Some(c.heading_path), occurrence: c.occurrence });
+            return Ok(ResolvedAck {
+                id,
+                path: rp,
+                text: c.line,
+                heading_path: Some(c.heading_path),
+                occurrence: c.occurrence,
+            });
         }
     }
-    Err(Error::invalid(format!("{rp}:{line_no} is blank or inside YAML frontmatter and cannot be acknowledged")))
+    Err(Error::invalid(format!(
+        "{rp}:{line_no} is blank or inside YAML frontmatter and cannot be acknowledged"
+    )))
 }
 
 /// Resolve a line by its text (optionally disambiguated by heading / occurrence).
@@ -443,7 +516,10 @@ pub fn resolve_text_ack(
     };
     if !p.is_file() {
         if require_match {
-            return Err(Error::NotFound(format!("Target file not found: {}", p.display())));
+            return Err(Error::NotFound(format!(
+                "Target file not found: {}",
+                p.display()
+            )));
         }
         return synthetic(want_h, occurrence.unwrap_or(1));
     }
@@ -482,7 +558,11 @@ pub fn resolve_text_ack(
         let locs: Vec<String> = filt
             .iter()
             .map(|c| {
-                let hp = if c.heading_path.is_empty() { "(no heading)" } else { c.heading_path.as_str() };
+                let hp = if c.heading_path.is_empty() {
+                    "(no heading)"
+                } else {
+                    c.heading_path.as_str()
+                };
                 format!("{rp}:{} [{hp} #{}]", c.line_no, c.occurrence)
             })
             .collect();
@@ -502,12 +582,21 @@ pub fn resolve_text_ack(
 /// Move acknowledged records out of `candidates` / `upcoming_open` / `stale` into the `acked_*` lists.
 pub fn apply_acks(mut data: LintData, entries: &Acks, today: Option<NaiveDate>) -> LintData {
     let reference = today.unwrap_or(data.today);
-    let active: BTreeMap<&String, &AckEntry> = entries.iter().filter(|(_, v)| is_ack_active(v, reference)).collect();
+    let active: BTreeMap<&String, &AckEntry> = entries
+        .iter()
+        .filter(|(_, v)| is_ack_active(v, reference))
+        .collect();
     let split = |records: Vec<LintRecord>| -> (Vec<LintRecord>, Vec<LintRecord>) {
         let (mut kept, mut acked) = (vec![], vec![]);
         for mut rec in records {
             let aid = if rec.ack_id.is_empty() {
-                ack_key(&rec.path, &rec.text, Some(&rec.heading_path), rec.occurrence).unwrap_or_default()
+                ack_key(
+                    &rec.path,
+                    &rec.text,
+                    Some(&rec.heading_path),
+                    rec.occurrence,
+                )
+                .unwrap_or_default()
             } else {
                 rec.ack_id.clone()
             };

@@ -5,13 +5,18 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use mboost::chunking::{self, Chunk};
 use mboost::config::{self, AppConfig, LoadOpts};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn s(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|x| x.to_string()).collect()
 }
 
-fn load(root: &Path, cwd: &Path, memory_dir: Option<&Path>, memory_file: Option<&str>) -> AppConfig {
+fn load(
+    root: &Path,
+    cwd: &Path,
+    memory_dir: Option<&Path>,
+    memory_file: Option<&str>,
+) -> AppConfig {
     config::load_config(&LoadOpts {
         root: Some(root.to_string_lossy().into_owned()),
         memory_dir: memory_dir.map(|p| p.to_string_lossy().into_owned()),
@@ -23,7 +28,10 @@ fn load(root: &Path, cwd: &Path, memory_dir: Option<&Path>, memory_file: Option<
 }
 
 fn rels(cfg: &AppConfig) -> Vec<String> {
-    chunking::target_files(cfg).iter().map(|p| chunking::rel_display(p, Some(&cfg.root))).collect()
+    chunking::target_files(cfg)
+        .iter()
+        .map(|p| chunking::rel_display(p, Some(&cfg.root)))
+        .collect()
 }
 
 fn tmp() -> (tempfile::TempDir, PathBuf) {
@@ -51,7 +59,15 @@ fn target_files_exclusions_broken_symlinks_and_flat_dedup() {
     fs::write(mem.join("notes/bank/keep.md"), "nested bank kept").unwrap();
     std::os::unix::fs::symlink(root.join("does-not-exist.md"), mem.join("broken.md")).unwrap();
     let cfg = load(&root, &root, None, None);
-    assert_eq!(rels(&cfg), ["MEMORY.md", "memory/2026-11-25.md", "memory/bank/skip.md", "memory/notes/bank/keep.md"]);
+    assert_eq!(
+        rels(&cfg),
+        [
+            "MEMORY.md",
+            "memory/2026-11-25.md",
+            "memory/bank/skip.md",
+            "memory/notes/bank/keep.md"
+        ]
+    );
 
     // Flat layout: memory_dir == root must not duplicate MEMORY.md
     let flat = root.join("flat-vault");
@@ -65,60 +81,144 @@ fn target_files_exclusions_broken_symlinks_and_flat_dedup() {
 #[test]
 fn parse_dates_slug_exclusion_and_ranges() {
     let text = "2026-11-01-2026-11-05 の期間、release-check-2026-10-03、memory/2026-11-02.md、2026-11-16T08:34:19Z、2026年12月5日";
-    let dates: Vec<NaiveDate> = chunking::parse_dates(text, true).into_iter().map(|(x, _)| x).collect();
-    assert_eq!(dates, [d(2026, 11, 1), d(2026, 11, 5), d(2026, 11, 16), d(2026, 12, 5)]);
+    let dates: Vec<NaiveDate> = chunking::parse_dates(text, true)
+        .into_iter()
+        .map(|(x, _)| x)
+        .collect();
+    assert_eq!(
+        dates,
+        [
+            d(2026, 11, 1),
+            d(2026, 11, 5),
+            d(2026, 11, 16),
+            d(2026, 12, 5)
+        ]
+    );
     assert!(chunking::parse_dates("2026-02-30 and 2026年2月31日", false).is_empty());
     // offsets are byte offsets into the text
     let hits = chunking::parse_dates("日付 2026-01-02", false);
     assert_eq!(hits, [(d(2026, 1, 2), "日付 ".len())]);
     // Unicode decimal digits behave like Python int()
-    assert_eq!(chunking::parse_dates("２０２６-１２-０１", false)[0].0, d(2026, 12, 1));
+    assert_eq!(
+        chunking::parse_dates("２０２６-１２-０１", false)[0].0,
+        d(2026, 12, 1)
+    );
     assert!(chunking::parse_dates("0000-01-01", false).is_empty());
-    assert_eq!(chunking::extract_path_date(Path::new("x/release-2026-03-04-notes.md")).as_deref(), Some("2026-03-04"));
-    assert_eq!(chunking::extract_heading_date("A (2026-01-01) > B v2026-02-02-build"), Some("2026-01-01".into()));
+    assert_eq!(
+        chunking::extract_path_date(Path::new("x/release-2026-03-04-notes.md")).as_deref(),
+        Some("2026-03-04")
+    );
+    assert_eq!(
+        chunking::extract_heading_date("A (2026-01-01) > B v2026-02-02-build"),
+        Some("2026-01-01".into())
+    );
     assert_eq!(chunking::daily_file_date("2026-02-29.md"), None);
 }
 
 #[test]
 fn frontmatter_date_tiers_and_markdown_rejection() {
-    let lines = s(&["---", "created: 2026-10-01", "updated: 2026-11-10", "title: Aurora", "---", "# H1", "Body"]);
+    let lines = s(&[
+        "---",
+        "created: 2026-10-01",
+        "updated: 2026-11-10",
+        "title: Aurora",
+        "---",
+        "# H1",
+        "Body",
+    ]);
     assert_eq!(chunking::frontmatter_end_line(&lines), 5);
-    assert_eq!(chunking::extract_frontmatter_date(&lines, false).as_deref(), Some("2026-11-10"));
+    assert_eq!(
+        chunking::extract_frontmatter_date(&lines, false).as_deref(),
+        Some("2026-11-10")
+    );
 
-    let lines_date = s(&["---", "date: 2026-12-01", "updated: 2026-12-05", "---", "Body"]);
-    assert_eq!(chunking::extract_frontmatter_date(&lines_date, false).as_deref(), Some("2026-12-01"));
+    let lines_date = s(&[
+        "---",
+        "date: 2026-12-01",
+        "updated: 2026-12-05",
+        "---",
+        "Body",
+    ]);
+    assert_eq!(
+        chunking::extract_frontmatter_date(&lines_date, false).as_deref(),
+        Some("2026-12-01")
+    );
 
     // Markdown checklist between horizontal rules is NOT YAML frontmatter
     let not_fm = s(&["---", "- [ ] ⏳ OPEN (due: 2026-12-01) task", "---", "Body"]);
     assert_eq!(chunking::frontmatter_end_line(&not_fm), 0);
-    assert_eq!(chunking::frontmatter_end_line(&s(&["---", "- [ ] not yaml", "---"])), 0);
+    assert_eq!(
+        chunking::frontmatter_end_line(&s(&["---", "- [ ] not yaml", "---"])),
+        0
+    );
 
     // Explicit YAML block scalar containing markdown-looking line IS valid frontmatter
-    let scalar_fm = s(&["---", "date: 2026-12-02", "note: |", "  - [ ] inside scalar", "---", "Body"]);
+    let scalar_fm = s(&[
+        "---",
+        "date: 2026-12-02",
+        "note: |",
+        "  - [ ] inside scalar",
+        "---",
+        "Body",
+    ]);
     assert_eq!(chunking::frontmatter_end_line(&scalar_fm), 5);
-    assert_eq!(chunking::extract_frontmatter_date(&scalar_fm, false).as_deref(), Some("2026-12-02"));
+    assert_eq!(
+        chunking::extract_frontmatter_date(&scalar_fm, false).as_deref(),
+        Some("2026-12-02")
+    );
 
     // Comment after a date; PyYAML rejects impossible plain timestamps (ValueError => not frontmatter)
-    let commented = s(&["---", "title: Beacon", "updated: 2026-11-15 # comment", "---", "Body"]);
+    let commented = s(&[
+        "---",
+        "title: Beacon",
+        "updated: 2026-11-15 # comment",
+        "---",
+        "Body",
+    ]);
     assert_eq!(chunking::frontmatter_end_line(&commented), 4);
-    assert_eq!(chunking::extract_frontmatter_date(&commented, false).as_deref(), Some("2026-11-15"));
-    assert_eq!(chunking::frontmatter_end_line(&s(&["---", "date: 2026-02-30", "---"])), 0);
-    assert_eq!(chunking::frontmatter_end_line(&s(&["---", "date: \"2026-02-30\"", "---"])), 3);
+    assert_eq!(
+        chunking::extract_frontmatter_date(&commented, false).as_deref(),
+        Some("2026-11-15")
+    );
+    assert_eq!(
+        chunking::frontmatter_end_line(&s(&["---", "date: 2026-02-30", "---"])),
+        0
+    );
+    assert_eq!(
+        chunking::frontmatter_end_line(&s(&["---", "date: \"2026-02-30\"", "---"])),
+        3
+    );
     // Non-mapping / blank-key documents are not frontmatter
-    assert_eq!(chunking::frontmatter_end_line(&s(&["---", "just text", "---"])), 0);
+    assert_eq!(
+        chunking::frontmatter_end_line(&s(&["---", "just text", "---"])),
+        0
+    );
     assert_eq!(chunking::frontmatter_end_line(&s(&["---", "---"])), 0);
 }
 
 #[test]
 fn frontmatter_meta_yaml11_typing() {
-    let fm = s(&["---", "title: yes", "role: 2026-01-02", "summary: 1e3", "aliases: a, b, a", "tags: [x, 2, true]", "---"]);
+    let fm = s(&[
+        "---",
+        "title: yes",
+        "role: 2026-01-02",
+        "summary: 1e3",
+        "aliases: a, b, a",
+        "tags: [x, 2, true]",
+        "---",
+    ]);
     let m = chunking::extract_frontmatter_meta(&fm);
     assert_eq!(m.title, None); // PyYAML: bool
     assert_eq!(m.role, None); // PyYAML: date
     assert_eq!(m.summary.as_deref(), Some("1e3")); // PyYAML: str (YAML 1.1 floats need a dot)
     assert_eq!(m.aliases, ["a", "b"]);
     assert_eq!(m.tags, ["x", "2"]);
-    let desc = s(&["---", "Description: \"  multi   space \"", "AKA: [Al]", "---"]);
+    let desc = s(&[
+        "---",
+        "Description: \"  multi   space \"",
+        "AKA: [Al]",
+        "---",
+    ]);
     let m = chunking::extract_frontmatter_meta(&desc);
     assert_eq!(m.summary.as_deref(), Some("multi space"));
     assert_eq!(m.aliases, ["Al"]);
@@ -136,7 +236,10 @@ fn markers_and_headings() {
     assert!(chunking::done_marker_search("✔DONE"));
     assert!(chunking::done_marker_search("is DONE."));
     assert!(!chunking::done_marker_search("UNDONE"));
-    assert_eq!(chunking::match_heading("   ### Title  "), Some((3, "Title".into())));
+    assert_eq!(
+        chunking::match_heading("   ### Title  "),
+        Some((3, "Title".into()))
+    );
     assert_eq!(chunking::match_heading("    # code"), None);
     assert_eq!(chunking::match_heading("####### seven"), None);
 }
@@ -171,11 +274,35 @@ fn commonmark_fences_headings_and_date_priority() {
 
     // Priority: filename > heading > body > frontmatter
     let daily = dir.join("2026-12-01.md");
-    fs::write(&daily, "---\ndate: 2026-10-01\n---\n# H (2026-11-01)\n2026-11-20 body\n").unwrap();
-    assert_eq!(chunking::chunk_file(&daily, 1200).unwrap().last().unwrap().doc_date.as_deref(), Some("2026-12-01"));
+    fs::write(
+        &daily,
+        "---\ndate: 2026-10-01\n---\n# H (2026-11-01)\n2026-11-20 body\n",
+    )
+    .unwrap();
+    assert_eq!(
+        chunking::chunk_file(&daily, 1200)
+            .unwrap()
+            .last()
+            .unwrap()
+            .doc_date
+            .as_deref(),
+        Some("2026-12-01")
+    );
     let topic = dir.join("topic.md");
-    fs::write(&topic, "---\ndate: 2026-10-01\n---\n# No Date Heading\nPlain body without dates.\n").unwrap();
-    assert_eq!(chunking::chunk_file(&topic, 1200).unwrap().last().unwrap().doc_date.as_deref(), Some("2026-10-01"));
+    fs::write(
+        &topic,
+        "---\ndate: 2026-10-01\n---\n# No Date Heading\nPlain body without dates.\n",
+    )
+    .unwrap();
+    assert_eq!(
+        chunking::chunk_file(&topic, 1200)
+            .unwrap()
+            .last()
+            .unwrap()
+            .doc_date
+            .as_deref(),
+        Some("2026-10-01")
+    );
 }
 
 #[test]
@@ -192,10 +319,18 @@ fn long_line_splitting_and_embed_meta_cap() {
     let pieces = chunking::split_long_line(en_line.trim(), 110);
     assert!(pieces.len() >= 4);
     assert!(pieces.iter().all(|p| p.chars().count() <= 110));
-    assert!(pieces[..pieces.len() - 1].iter().any(|p| p.ends_with(['!', '?', ';', ','])));
+    assert!(
+        pieces[..pieces.len() - 1]
+            .iter()
+            .any(|p| p.ends_with(['!', '?', ';', ',']))
+    );
 
-    let long_meta =
-        chunking::format_chunk_meta("memory/very/long/path/2026-11-25.md", &format!("H1 > {}", "長い見出し".repeat(40)), Some("2026-11-25"), None);
+    let long_meta = chunking::format_chunk_meta(
+        "memory/very/long/path/2026-11-25.md",
+        &format!("H1 > {}", "長い見出し".repeat(40)),
+        Some("2026-11-25"),
+        None,
+    );
     let indexed = chunking::format_indexed_text_with(&long_meta, "本文", 100);
     let (header, body) = indexed.split_once('\n').unwrap();
     assert!(header.chars().count() <= 100);
@@ -211,8 +346,14 @@ fn rel_display_fallbacks_and_disabled_memory_file() {
     let outside = base.join("external/note.md");
     fs::create_dir_all(outside.parent().unwrap()).unwrap();
     fs::write(&outside, "# External\n").unwrap();
-    assert_eq!(chunking::rel_display(&outside, Some(&root)), outside.to_string_lossy());
-    assert_eq!(chunking::rel_display(&outside, None), outside.to_string_lossy());
+    assert_eq!(
+        chunking::rel_display(&outside, Some(&root)),
+        outside.to_string_lossy()
+    );
+    assert_eq!(
+        chunking::rel_display(&outside, None),
+        outside.to_string_lossy()
+    );
 
     fs::create_dir_all(root.join("memory")).unwrap();
     fs::write(root.join("MEMORY.md"), "# Excluded Overview\n").unwrap();
@@ -224,17 +365,50 @@ fn rel_display_fallbacks_and_disabled_memory_file() {
 
 #[test]
 fn tier_classification_citations_frontmatter_separation_and_end_lines() {
-    assert_eq!(chunking::classify_tier("MEMORY.md", None, None), "evergreen");
-    assert_eq!(chunking::classify_tier("SUMMARY.md", Some("SUMMARY.md"), None), "evergreen");
-    assert_eq!(chunking::classify_tier("memory/bank/world.md", None, None), "bank");
-    assert_eq!(chunking::classify_tier("bank/opinions.md", None, None), "bank");
-    assert_eq!(chunking::classify_tier("memory/people/alex-rivera.md", None, None), "entity");
-    assert_eq!(chunking::classify_tier("memory/groups/core.md", None, None), "entity");
-    assert_eq!(chunking::classify_tier("memory/2026-12-01.md", None, None), "daily");
-    assert_eq!(chunking::classify_tier("memory/notes/misc.md", None, None), "other");
-    assert_eq!(chunking::classify_tier("./memory/projects/x.md", None, Some("")), "other");
-    assert_eq!(chunking::format_citation("MEMORY.md", 3, Some(3)), "MEMORY.md#L3");
-    assert_eq!(chunking::format_citation("MEMORY.md", 3, Some(8)), "MEMORY.md#L3-L8");
+    assert_eq!(
+        chunking::classify_tier("MEMORY.md", None, None),
+        "evergreen"
+    );
+    assert_eq!(
+        chunking::classify_tier("SUMMARY.md", Some("SUMMARY.md"), None),
+        "evergreen"
+    );
+    assert_eq!(
+        chunking::classify_tier("memory/bank/world.md", None, None),
+        "bank"
+    );
+    assert_eq!(
+        chunking::classify_tier("bank/opinions.md", None, None),
+        "bank"
+    );
+    assert_eq!(
+        chunking::classify_tier("memory/people/alex-rivera.md", None, None),
+        "entity"
+    );
+    assert_eq!(
+        chunking::classify_tier("memory/groups/core.md", None, None),
+        "entity"
+    );
+    assert_eq!(
+        chunking::classify_tier("memory/2026-12-01.md", None, None),
+        "daily"
+    );
+    assert_eq!(
+        chunking::classify_tier("memory/notes/misc.md", None, None),
+        "other"
+    );
+    assert_eq!(
+        chunking::classify_tier("./memory/projects/x.md", None, Some("")),
+        "other"
+    );
+    assert_eq!(
+        chunking::format_citation("MEMORY.md", 3, Some(3)),
+        "MEMORY.md#L3"
+    );
+    assert_eq!(
+        chunking::format_citation("MEMORY.md", 3, Some(8)),
+        "MEMORY.md#L3-L8"
+    );
 
     let (_t, dir) = tmp();
     let person = dir.join("alex.md");
@@ -248,11 +422,24 @@ fn tier_classification_citations_frontmatter_separation_and_end_lines() {
     assert!(!chs[0].text.contains("---"));
     assert_eq!((chs[0].start_line, chs[0].end_line), (7, 9));
     assert_eq!(chs[0].fm_meta.aliases, ["Alex", "アレックス"]);
-    let meta_s = chunking::format_chunk_meta("memory/people/alex.md", &chs[0].heading_path, Some("2026-11-28"), Some(&chs[0].fm_meta));
-    assert!(meta_s.contains("aliases: Alex, アレックス") && meta_s.contains("summary: Staff technical writer") && meta_s.ends_with("2026-11-28]"));
+    let meta_s = chunking::format_chunk_meta(
+        "memory/people/alex.md",
+        &chs[0].heading_path,
+        Some("2026-11-28"),
+        Some(&chs[0].fm_meta),
+    );
+    assert!(
+        meta_s.contains("aliases: Alex, アレックス")
+            && meta_s.contains("summary: Staff technical writer")
+            && meta_s.ends_with("2026-11-28]")
+    );
 
     let stub = dir.join("stub.md");
-    fs::write(&stub, "---\ntitle: Stub Person\naliases: [スタブ]\nsummary: Contact stub\n---\n").unwrap();
+    fs::write(
+        &stub,
+        "---\ntitle: Stub Person\naliases: [スタブ]\nsummary: Contact stub\n---\n",
+    )
+    .unwrap();
     let st = chunking::chunk_file(&stub, 1200).unwrap();
     assert_eq!(st.len(), 1);
     assert_eq!((st[0].start_line, st[0].end_line), (1, 5));
@@ -279,13 +466,34 @@ fn tier_classification_citations_frontmatter_separation_and_end_lines() {
     let cfg_m = load(&cv, &dir, Some(&cv.join("notes")), None);
     let md_rel = chunking::memory_dir_rel(&cfg_m, None);
     assert_eq!(md_rel.as_deref(), Some("notes"));
-    assert_eq!(chunking::classify_tier("notes/bank/world.md", None, md_rel.as_deref()), "bank");
-    assert_eq!(chunking::classify_tier("notes/people/alex.md", None, md_rel.as_deref()), "entity");
-    assert_eq!(chunking::classify_tier("notes/2026-12-01.md", None, md_rel.as_deref()), "daily");
+    assert_eq!(
+        chunking::classify_tier("notes/bank/world.md", None, md_rel.as_deref()),
+        "bank"
+    );
+    assert_eq!(
+        chunking::classify_tier("notes/people/alex.md", None, md_rel.as_deref()),
+        "entity"
+    );
+    assert_eq!(
+        chunking::classify_tier("notes/2026-12-01.md", None, md_rel.as_deref()),
+        "daily"
+    );
 
-    let fm_lines = s(&["---", "date: 2026-01-01", "updated: 2026-12-16", "---", "# Note"]);
-    assert_eq!(chunking::extract_frontmatter_date(&fm_lines, false).as_deref(), Some("2026-01-01"));
-    assert_eq!(chunking::extract_frontmatter_date(&fm_lines, true).as_deref(), Some("2026-12-16"));
+    let fm_lines = s(&[
+        "---",
+        "date: 2026-01-01",
+        "updated: 2026-12-16",
+        "---",
+        "# Note",
+    ]);
+    assert_eq!(
+        chunking::extract_frontmatter_date(&fm_lines, false).as_deref(),
+        Some("2026-01-01")
+    );
+    assert_eq!(
+        chunking::extract_frontmatter_date(&fm_lines, true).as_deref(),
+        Some("2026-12-16")
+    );
 }
 
 #[test]
@@ -293,7 +501,10 @@ fn read_note_lines_follows_python_splitlines() {
     let (_t, dir) = tmp();
     let p = dir.join("n.md");
     fs::write(&p, b"\xef\xbb\xbfa\r\nb\rc\x0cd\xe2\x80\xa8e\n\nf\xff\n").unwrap();
-    assert_eq!(chunking::read_note_lines(&p).unwrap(), ["a", "b", "c", "d", "e", "", "f\u{fffd}"]);
+    assert_eq!(
+        chunking::read_note_lines(&p).unwrap(),
+        ["a", "b", "c", "d", "e", "", "f\u{fffd}"]
+    );
     fs::write(&p, "").unwrap();
     assert!(chunking::read_note_lines(&p).unwrap().is_empty());
 }
@@ -304,7 +515,10 @@ fn read_note_lines_follows_python_splitlines() {
 fn corpus_json(root: &Path, max_chunk_chars: usize) -> Value {
     let cfg = load(root, root, None, None);
     let md_rel = chunking::memory_dir_rel(&cfg, None);
-    let mf_rel = cfg.memory_file.as_ref().map(|m| chunking::rel_display(m, Some(&cfg.root)));
+    let mf_rel = cfg
+        .memory_file
+        .as_ref()
+        .map(|m| chunking::rel_display(m, Some(&cfg.root)));
     let files: Vec<Value> = chunking::target_files(&cfg)
         .iter()
         .map(|p| {
@@ -325,7 +539,11 @@ fn copy_dir(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).unwrap();
     for e in fs::read_dir(src).unwrap().flatten() {
         let to = dst.join(e.file_name());
-        if e.file_type().unwrap().is_dir() { copy_dir(&e.path(), &to) } else { fs::copy(e.path(), &to).map(|_| ()).unwrap() }
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &to)
+        } else {
+            fs::copy(e.path(), &to).map(|_| ()).unwrap()
+        }
     }
 }
 
@@ -343,7 +561,10 @@ fn golden_from_source() -> Value {
 fn golden_examples_corpus_matches_python() {
     let (_t, dir) = tmp();
     let corpus = dir.join("corpus");
-    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/corpus"), &corpus);
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/corpus"),
+        &corpus,
+    );
     assert_eq!(corpus_json(&corpus, 1200), golden_from_source());
 }
 
@@ -370,26 +591,62 @@ print(json.dumps(out, ensure_ascii=False))
 "#;
 
 const EDGE_NOTES: &[(&str, &str)] = &[
-    ("MEMORY.md", "\u{feff}# Overview\r\nLine A\r\n\r\n## ⏳ OPEN\r\n\r\n## [x] Done heading ✅\r\n\r\n## ✅ DONE —\r\n\r\n## **⏳ OPEN** ship it\r\n"),
-    ("memory/2026-13-01.md", "# Bad daily name\nbody 2026-04-05 and v2026-01-01-x\n"),
-    ("memory/2026-02-03.md", "plain without heading\n\n# H > with > arrows 2026-01-09\ntext\n"),
-    ("memory/topic-2025-07-08-2025-07-09.md", "---\ndate: 2026-02-30\n---\n# After bad frontmatter\nx\n"),
-    ("memory/fm-scalar.md", "---\ntitle: \"Quoted\n  - [ ] continued\"\nnote: >-\n  ⏳ OPEN inside folded\nupdated: 2026-05-06T10:00:00Z\naliases: x, y\n---\n## Body\nok\n"),
-    ("memory/fm-md.md", "---\n[x] checkbox line\n---\nBody only\n"),
-    ("memory/fm-yaml11.md", "---\ntitle: on\nsummary: 2026-01-01\nrole: 0x1F\ntags: [a, 3, 1.5]\n---\n# T\nbody\n"),
+    (
+        "MEMORY.md",
+        "\u{feff}# Overview\r\nLine A\r\n\r\n## ⏳ OPEN\r\n\r\n## [x] Done heading ✅\r\n\r\n## ✅ DONE —\r\n\r\n## **⏳ OPEN** ship it\r\n",
+    ),
+    (
+        "memory/2026-13-01.md",
+        "# Bad daily name\nbody 2026-04-05 and v2026-01-01-x\n",
+    ),
+    (
+        "memory/2026-02-03.md",
+        "plain without heading\n\n# H > with > arrows 2026-01-09\ntext\n",
+    ),
+    (
+        "memory/topic-2025-07-08-2025-07-09.md",
+        "---\ndate: 2026-02-30\n---\n# After bad frontmatter\nx\n",
+    ),
+    (
+        "memory/fm-scalar.md",
+        "---\ntitle: \"Quoted\n  - [ ] continued\"\nnote: >-\n  ⏳ OPEN inside folded\nupdated: 2026-05-06T10:00:00Z\naliases: x, y\n---\n## Body\nok\n",
+    ),
+    (
+        "memory/fm-md.md",
+        "---\n[x] checkbox line\n---\nBody only\n",
+    ),
+    (
+        "memory/fm-yaml11.md",
+        "---\ntitle: on\nsummary: 2026-01-01\nrole: 0x1F\ntags: [a, 3, 1.5]\n---\n# T\nbody\n",
+    ),
     ("memory/fm-only.md", "---\ntags: lonely\n---\n"),
     ("memory/long.md", "# Long\n"),
-    ("memory/people/p.md", "# Person\n\u{2028}split\u{0085}more\x0bvt\n"),
-    ("memory/bank/b.md", "~~~~\n# fenced\n~~~\n~~~~~\n# real\n```\nnever closed\n# still fence\n"),
-    ("memory/ja.md", "# 日本語 ２０２６年１月２日\n本文です。2026年13月1日 は無効、2026年2月3日 は有効。\n"),
-    ("memory/nested/deep/n.MD", "### Deep\n#### Deeper\ncontent\n## Up\nmore\n"),
+    (
+        "memory/people/p.md",
+        "# Person\n\u{2028}split\u{0085}more\x0bvt\n",
+    ),
+    (
+        "memory/bank/b.md",
+        "~~~~\n# fenced\n~~~\n~~~~~\n# real\n```\nnever closed\n# still fence\n",
+    ),
+    (
+        "memory/ja.md",
+        "# 日本語 ２０２６年１月２日\n本文です。2026年13月1日 は無効、2026年2月3日 は有効。\n",
+    ),
+    (
+        "memory/nested/deep/n.MD",
+        "### Deep\n#### Deeper\ncontent\n## Up\nmore\n",
+    ),
 ];
 
 fn edge_long_note() -> String {
     let mut s = String::from("# Long\n");
     s += &"An English sentence about Aurora release checklists; it goes on, and on. ".repeat(6);
     s += "\n";
-    s += &format!("{} 2026-03-03\n", "日本語の長い文章、句読点あり。".repeat(12));
+    s += &format!(
+        "{} 2026-03-03\n",
+        "日本語の長い文章、句読点あり。".repeat(12)
+    );
     s += &"word ".repeat(40);
     s += "\nshort para line one\nshort para line two\n\n";
     s += &"x".repeat(300);
@@ -401,24 +658,43 @@ fn edge_long_note() -> String {
 #[ignore]
 fn differential_edge_corpus_matches_live_python() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let py = std::env::var("MBOOST_PY").unwrap_or_else(|_| "/Users/nemutai/projects/muse-memory/.venv/bin/python".into());
+    let py = std::env::var("MBOOST_PY")
+        .unwrap_or_else(|_| "/Users/nemutai/projects/muse-memory/.venv/bin/python".into());
     let (_t, dir) = tmp();
     let root = dir.join("edge");
     for (rel, body) in EDGE_NOTES {
         let p = root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
-        let body = if *rel == "memory/long.md" { edge_long_note() } else { body.to_string() };
+        let body = if *rel == "memory/long.md" {
+            edge_long_note()
+        } else {
+            body.to_string()
+        };
         fs::write(&p, body).unwrap();
     }
     std::os::unix::fs::symlink(root.join("memory/ja.md"), root.join("memory/alias-ja.md")).unwrap();
-    for (corpus, mcc) in [(root.clone(), 120usize), (root.clone(), 1200), (repo.join("examples/corpus"), 200)] {
+    for (corpus, mcc) in [
+        (root.clone(), 120usize),
+        (root.clone(), 1200),
+        (repo.join("examples/corpus"), 200),
+    ] {
         let tmp_corpus = dir.join(format!("c{mcc}"));
         copy_dir_keep_links(&corpus, &tmp_corpus);
         let out = std::process::Command::new(&py)
-            .args(["-c", PY_DUMP, &tmp_corpus.to_string_lossy(), &mcc.to_string(), &repo.to_string_lossy()])
+            .args([
+                "-c",
+                PY_DUMP,
+                &tmp_corpus.to_string_lossy(),
+                &mcc.to_string(),
+                &repo.to_string_lossy(),
+            ])
             .output()
             .expect("python");
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let expected: Value = serde_json::from_slice(&out.stdout).unwrap();
         let got = corpus_json(&tmp_corpus, mcc);
         if let (Value::Array(e), Value::Array(g)) = (&expected, &got) {
@@ -437,7 +713,10 @@ fn copy_dir_keep_links(src: &Path, dst: &Path) {
         let ft = e.file_type().unwrap();
         if ft.is_symlink() {
             let target = fs::read_link(e.path()).unwrap();
-            let target = target.strip_prefix(src).map(|r| dst.join(r)).unwrap_or(target);
+            let target = target
+                .strip_prefix(src)
+                .map(|r| dst.join(r))
+                .unwrap_or(target);
             std::os::unix::fs::symlink(target, &to).unwrap();
         } else if ft.is_dir() {
             copy_dir_keep_links(&e.path(), &to);

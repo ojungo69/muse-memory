@@ -78,7 +78,11 @@ impl ModelSpec {
 
     /// Directory name inside the model cache (honours `cache_dir_name`).
     pub fn cache_dir(&self) -> &str {
-        if self.cache_dir_name.is_empty() { &self.key } else { &self.cache_dir_name }
+        if self.cache_dir_name.is_empty() {
+            &self.key
+        } else {
+            &self.cache_dir_name
+        }
     }
 }
 
@@ -88,7 +92,11 @@ pub fn select_static_onnx_variant() -> String {
         "x86_64" | "amd64" => {
             if let Ok(cpu) = std::fs::read_to_string("/proc/cpuinfo") {
                 let cpu = cpu.to_lowercase();
-                for (flag, fname) in [("avx512_vnni", "avx512_vnni"), ("avx512f", "avx512"), ("avx2", "avx2")] {
+                for (flag, fname) in [
+                    ("avx512_vnni", "avx512_vnni"),
+                    ("avx512f", "avx512"),
+                    ("avx2", "avx2"),
+                ] {
                     if cpu.contains(flag) {
                         return format!("onnx/model_quantized_{fname}.onnx");
                     }
@@ -196,19 +204,32 @@ pub fn active_model_spec(model_key: Option<&str>) -> Result<ModelSpec> {
         return Ok(sp.clone());
     }
     let avail: Vec<&str> = specs.iter().map(|s| s.key.as_str()).collect();
-    Err(Error::invalid(format!("Unsupported embedding model: {key:?} (available: {})", avail.join(", "))))
+    Err(Error::invalid(format!(
+        "Unsupported embedding model: {key:?} (available: {})",
+        avail.join(", ")
+    )))
 }
 
 fn default_threads() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(2)
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(2)
 }
 
 pub fn local_threads(configured: Option<usize>) -> usize {
     if let Some(n) = configured.filter(|n| *n >= 1) {
         return n;
     }
-    match std::env::var("MBOOST_LOCAL_THREADS").ok().map(|s| s.trim().to_string()) {
-        Some(raw) if raw.chars().all(|c| c.is_ascii_digit()) && !raw.is_empty() && raw.parse::<usize>().unwrap_or(0) >= 1 => {
+    match std::env::var("MBOOST_LOCAL_THREADS")
+        .ok()
+        .map(|s| s.trim().to_string())
+    {
+        Some(raw)
+            if raw.chars().all(|c| c.is_ascii_digit())
+                && !raw.is_empty()
+                && raw.parse::<usize>().unwrap_or(0) >= 1 =>
+        {
             raw.parse().unwrap()
         }
         _ => default_threads(),
@@ -268,14 +289,14 @@ pub struct LoadOpts {
 }
 
 fn expanduser(raw: &str) -> PathBuf {
-    if raw == "~" || raw.starts_with("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            let mut p = PathBuf::from(home);
-            if let Some(rest) = raw.strip_prefix("~/") {
-                p.push(rest);
-            }
-            return p;
+    if (raw == "~" || raw.starts_with("~/"))
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        let mut p = PathBuf::from(home);
+        if let Some(rest) = raw.strip_prefix("~/") {
+            p.push(rest);
         }
+        return p;
     }
     PathBuf::from(raw)
 }
@@ -309,7 +330,10 @@ pub fn resolve_lenient(p: &Path) -> PathBuf {
             }
             return out;
         }
-        match (existing.file_name().map(|s| s.to_os_string()), existing.parent().map(|p| p.to_path_buf())) {
+        match (
+            existing.file_name().map(|s| s.to_os_string()),
+            existing.parent().map(|p| p.to_path_buf()),
+        ) {
             (Some(name), Some(parent)) => {
                 tail.push(name);
                 existing = parent;
@@ -322,7 +346,11 @@ pub fn resolve_lenient(p: &Path) -> PathBuf {
 /// Absolute paths pass through unchanged; relative ones are joined to `base` and resolved.
 pub fn resolve_path(raw: &str, base: &Path) -> PathBuf {
     let p = expanduser(raw);
-    if p.is_absolute() { p } else { resolve_lenient(&base.join(p)) }
+    if p.is_absolute() {
+        p
+    } else {
+        resolve_lenient(&base.join(p))
+    }
 }
 
 fn env_nonempty(name: &str) -> Option<String> {
@@ -334,22 +362,33 @@ fn toml_table<'a>(root: &'a toml::Value, key: &str) -> Option<&'a toml::value::T
 }
 
 fn toml_pos_int(t: Option<&toml::value::Table>, key: &str) -> Option<i64> {
-    t.and_then(|t| t.get(key)).and_then(|v| v.as_integer()).filter(|n| *n >= 1)
+    t.and_then(|t| t.get(key))
+        .and_then(|v| v.as_integer())
+        .filter(|n| *n >= 1)
 }
 
 fn toml_pos_num(t: Option<&toml::value::Table>, key: &str) -> Option<f64> {
-    t.and_then(|t| t.get(key)).and_then(|v| match v {
-        toml::Value::Integer(i) => Some(*i as f64),
-        toml::Value::Float(f) => Some(*f),
-        _ => None,
-    })
-    .filter(|f| *f > 0.0)
+    t.and_then(|t| t.get(key))
+        .and_then(|v| match v {
+            toml::Value::Integer(i) => Some(*i as f64),
+            toml::Value::Float(f) => Some(*f),
+            _ => None,
+        })
+        .filter(|f| *f > 0.0)
 }
 
 fn toml_str_list(t: Option<&toml::value::Table>, key: &str) -> Option<Vec<String>> {
-    t.and_then(|t| t.get(key)).and_then(|v| v.as_array()).map(|a| {
-        a.iter().map(|x| x.as_str().map(|s| s.to_string()).unwrap_or_else(|| x.to_string())).collect()
-    })
+    t.and_then(|t| t.get(key))
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|x| {
+                    x.as_str()
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| x.to_string())
+                })
+                .collect()
+        })
 }
 
 fn env_pos_int(name: &str) -> Option<i64> {
@@ -364,26 +403,40 @@ fn env_pos_int(name: &str) -> Option<i64> {
 
 /// Resolve configuration with precedence: CLI args > MBOOST_* env vars > mboost.toml > defaults.
 pub fn load_config(o: &LoadOpts) -> Result<AppConfig> {
-    let work_dir = resolve_lenient(&o.cwd.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))));
+    let work_dir = resolve_lenient(
+        &o.cwd
+            .clone()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))),
+    );
 
     // 1. optional TOML config
-    let cfg_raw = o.config_file.clone().or_else(|| env_nonempty("MBOOST_CONFIG"));
+    let cfg_raw = o
+        .config_file
+        .clone()
+        .or_else(|| env_nonempty("MBOOST_CONFIG"));
     let mut cfg_path: Option<PathBuf> = None;
     let mut toml_data = toml::Value::Table(Default::default());
     let load_toml = |p: &Path| -> Result<toml::Value> {
         let text = std::fs::read_to_string(p)?;
-        text.parse::<toml::Value>().map_err(|e| Error::invalid(format!("Invalid TOML in {}: {e}", p.display())))
+        text.parse::<toml::Value>()
+            .map_err(|e| Error::invalid(format!("Invalid TOML in {}: {e}", p.display())))
     };
     if let Some(raw) = cfg_raw {
         let p = resolve_path(&raw, &work_dir);
         if !p.is_file() {
-            return Err(Error::NotFound(format!("Config file not found: {}", p.display())));
+            return Err(Error::NotFound(format!(
+                "Config file not found: {}",
+                p.display()
+            )));
         }
         toml_data = load_toml(&p)?;
         cfg_path = Some(p);
     } else {
         let probe = resolve_path(
-            &o.root.clone().or_else(|| env_nonempty("MBOOST_ROOT")).unwrap_or_else(|| work_dir.to_string_lossy().into_owned()),
+            &o.root
+                .clone()
+                .or_else(|| env_nonempty("MBOOST_ROOT"))
+                .unwrap_or_else(|| work_dir.to_string_lossy().into_owned()),
             &work_dir,
         );
         for cand in [probe.join("mboost.toml"), work_dir.join("mboost.toml")] {
@@ -394,13 +447,19 @@ pub fn load_config(o: &LoadOpts) -> Result<AppConfig> {
             }
         }
     }
-    let toml_base = cfg_path.as_ref().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(|| work_dir.clone());
+    let toml_base = cfg_path
+        .as_ref()
+        .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+        .unwrap_or_else(|| work_dir.clone());
     let corpus_cfg = toml_table(&toml_data, "corpus");
     let storage_cfg = toml_table(&toml_data, "storage");
     let search_cfg = toml_table(&toml_data, "search");
     let lint_cfg = toml_table(&toml_data, "lint");
     let tstr = |t: Option<&toml::value::Table>, k: &str| -> Option<String> {
-        t.and_then(|t| t.get(k)).and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty())
+        t.and_then(|t| t.get(k))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .filter(|s| !s.is_empty())
     };
 
     // 2. corpus root
@@ -433,13 +492,25 @@ pub fn load_config(o: &LoadOpts) -> Result<AppConfig> {
     };
     let memory_file = if let Some(f) = &o.memory_file {
         let f = f.trim();
-        if f.is_empty() { None } else { Some(resolve_path(f, &work_dir)) }
+        if f.is_empty() {
+            None
+        } else {
+            Some(resolve_path(f, &work_dir))
+        }
     } else if let Ok(f) = std::env::var("MBOOST_MEMORY_FILE") {
         let f = f.trim();
-        if f.is_empty() { None } else { Some(resolve_path(f, &work_dir)) }
+        if f.is_empty() {
+            None
+        } else {
+            Some(resolve_path(f, &work_dir))
+        }
     } else if let Some(v) = corpus_cfg.and_then(|t| t.get("memory_file")) {
         let f = v.as_str().unwrap_or("").trim().to_string();
-        if f.is_empty() { None } else { Some(resolve_path(&f, &toml_base)) }
+        if f.is_empty() {
+            None
+        } else {
+            Some(resolve_path(&f, &toml_base))
+        }
     } else {
         Some(root.join("MEMORY.md"))
     };
@@ -465,8 +536,15 @@ pub fn load_config(o: &LoadOpts) -> Result<AppConfig> {
     };
 
     // 5. exclusions (search side merged with defaults)
-    let mut excluded: BTreeSet<String> = DEFAULT_EXCLUDED_DIRS.iter().map(|s| s.to_string()).collect();
-    let clean = |it: Vec<String>| it.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let mut excluded: BTreeSet<String> = DEFAULT_EXCLUDED_DIRS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let clean = |it: Vec<String>| {
+        it.into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
     if let Some(l) = toml_str_list(corpus_cfg, "exclude_dirs") {
         excluded.extend(clean(l));
     }
@@ -476,7 +554,10 @@ pub fn load_config(o: &LoadOpts) -> Result<AppConfig> {
     if let Some(l) = &o.excluded_dirs {
         excluded.extend(clean(l.clone()));
     }
-    let mut lint_excl: BTreeSet<String> = DEFAULT_LINT_EXCLUDED_DIRS.iter().map(|s| s.to_string()).collect();
+    let mut lint_excl: BTreeSet<String> = DEFAULT_LINT_EXCLUDED_DIRS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     if let Some(l) = toml_str_list(lint_cfg, "exclude_dirs") {
         lint_excl = clean(l).collect();
     }
@@ -544,7 +625,11 @@ pub fn load_config(o: &LoadOpts) -> Result<AppConfig> {
     if let Some(f) = toml_pos_num(search_cfg, "recency_half_life_days") {
         hl = f;
     }
-    if let Some(f) = std::env::var("MBOOST_RECENCY_HALF_LIFE_DAYS").ok().and_then(|s| s.trim().parse::<f64>().ok()).filter(|f| *f > 0.0) {
+    if let Some(f) = std::env::var("MBOOST_RECENCY_HALF_LIFE_DAYS")
+        .ok()
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|f| *f > 0.0)
+    {
         hl = f;
     }
     if let Some(f) = o.recency_half_life_days.filter(|f| *f > 0.0) {
@@ -571,16 +656,28 @@ pub fn load_config(o: &LoadOpts) -> Result<AppConfig> {
 
 fn has_top_level_md(dir: &Path) -> bool {
     std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "md") && e.path().is_file()))
+        .map(|rd| {
+            rd.flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "md") && e.path().is_file())
+        })
         .unwrap_or(false)
 }
 
 /// Write `content` atomically (same-directory temp file + rename).
 pub fn atomic_write_text(path: &Path, content: &str) -> Result<()> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut tmp = tempfile::Builder::new().prefix(&format!(".{name}.")).suffix(".tmp").tempfile_in(parent)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut tmp = tempfile::Builder::new()
+        .prefix(&format!(".{name}."))
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
     tmp.write_all(content.as_bytes())?;
     tmp.flush()?;
     tmp.persist(path).map_err(|e| Error::Io(e.error))?;
@@ -592,7 +689,14 @@ pub fn align_permissions(target: &Path, ref_path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let meta = if ref_path.exists() { std::fs::metadata(ref_path) } else { ref_path.parent().map(std::fs::metadata).unwrap_or_else(|| Err(std::io::ErrorKind::NotFound.into())) };
+        let meta = if ref_path.exists() {
+            std::fs::metadata(ref_path)
+        } else {
+            ref_path
+                .parent()
+                .map(std::fs::metadata)
+                .unwrap_or_else(|| Err(std::io::ErrorKind::NotFound.into()))
+        };
         if let Ok(m) = meta {
             let mode = (m.permissions().mode() & 0o666) | 0o600;
             let _ = std::fs::set_permissions(target, std::fs::Permissions::from_mode(mode));
@@ -607,8 +711,16 @@ pub fn align_permissions(target: &Path, ref_path: &Path) {
 /// Run `f` while holding an exclusive advisory lock on `.{name}.lock` next to `target`.
 /// `f` receives `true` when the lock was taken; with `create_parent == false` and a missing parent it is
 /// called with `false` and no lock is held.
-pub fn with_file_lock<T>(target: &Path, create_parent: bool, f: impl FnOnce(bool) -> Result<T>) -> Result<T> {
-    let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
+pub fn with_file_lock<T>(
+    target: &Path,
+    create_parent: bool,
+    f: impl FnOnce(bool) -> Result<T>,
+) -> Result<T> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
     if !create_parent && !parent.exists() {
         return f(false);
     }
@@ -616,9 +728,17 @@ pub fn with_file_lock<T>(target: &Path, create_parent: bool, f: impl FnOnce(bool
         std::fs::create_dir_all(&parent)?;
     }
     let resolved = resolve_lenient(target);
-    let name = resolved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = resolved
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let lock_path = resolved.with_file_name(format!(".{name}.lock"));
-    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_path)
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
         .or_else(|_| std::fs::OpenOptions::new().read(true).open(&lock_path))?;
     file.lock()?;
     let res = f(true);

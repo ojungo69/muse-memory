@@ -10,7 +10,7 @@ use regex::Regex;
 use serde::Serialize;
 use serde_yaml_ng::Value as Yaml;
 
-use crate::config::{resolve_lenient, AppConfig, MAX_EMBED_META_CHARS};
+use crate::config::{AppConfig, MAX_EMBED_META_CHARS, resolve_lenient};
 use crate::error::Result;
 
 /// YAML frontmatter metadata (title, summary|description, role, aliases|alias|aka, tags|tag).
@@ -25,7 +25,11 @@ pub struct FmMeta {
 
 impl FmMeta {
     pub fn is_empty(&self) -> bool {
-        self.title.is_none() && self.summary.is_none() && self.role.is_none() && self.aliases.is_empty() && self.tags.is_empty()
+        self.title.is_none()
+            && self.summary.is_none()
+            && self.role.is_none()
+            && self.aliases.is_empty()
+            && self.tags.is_empty()
     }
 }
 
@@ -52,13 +56,15 @@ static DATE_ISO_FULL_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^\d{4}-\d{2}-\d
 static DATE_JA_RE: LazyLock<Regex> = LazyLock::new(|| re(r"(\d{4})年(\d{1,2})月(\d{1,2})日"));
 static DAILY_FILE_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^(\d{4})-(\d{2})-(\d{2})\.md$"));
 // The `(?:\b|_{1,3}(?![A-Za-z0-9_]))` tail after `OPEN` is checked by `open_tail_ok` (no lookaround in `regex`).
-static OPEN_PREFIX_RE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^\s*(?:(?:[-*+]|\d+[.)]|#+)\s+)?(?:\[\s*\]\s+)?(?:\*{1,3}|_{1,3})?⏳\s*OPEN"));
+static OPEN_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"^\s*(?:(?:[-*+]|\d+[.)]|#+)\s+)?(?:\[\s*\]\s+)?(?:\*{1,3}|_{1,3})?⏳\s*OPEN")
+});
 static DONE_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| re(r"✅|✔\s*DONE|\bDONE\b"));
 // _FM_MD_RE split into lookaround-free branches.
 static FM_MD_CHECK_RE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^\s*(?:(?:[-*+]|\d+[.)])\s+\[(?:\s*|[xX])\]\s+|\[[ xX]\]\s+)"));
-static FM_MD_OPEN_A_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\*{1,3}|_{1,3})?⏳\s*OPEN"));
+static FM_MD_OPEN_A_RE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\*{1,3}|_{1,3})?⏳\s*OPEN"));
 static FM_MD_OPEN_B_RE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^\s*(?:#+\s+)?(?:\[(?:\s*|[xX])\]\s+)?(?:\*{1,3}|_{1,3})?⏳\s*OPEN"));
 static TASK_CHECKBOX_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^\[(?:\s*|[xX])\]\s+"));
@@ -79,15 +85,30 @@ static YAML11_TIMESTAMP_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?:[ \t]*(?:Z|[-+][0-9]{1,2}(?::[0-9]{2})?))?)$"
     ))
 });
-static YAML_KV_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^([^\s#:\-\[\]{},][^:]*?|-[^\s:][^:]*?)\s*:(?:\s+(.*))?$"));
+static YAML_KV_RE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^([^\s#:\-\[\]{},][^:]*?|-[^\s:][^:]*?)\s*:(?:\s+(.*))?$"));
 
 const FM_TIERS: [&[&str]; 3] = [
     &["date"],
-    &["updated", "updated_at", "last_updated", "lastmod", "modified", "modified_at"],
+    &[
+        "updated",
+        "updated_at",
+        "last_updated",
+        "lastmod",
+        "modified",
+        "modified_at",
+    ],
     &["created", "created_at"],
 ];
 const FM_FRESHNESS_TIERS: [&[&str]; 3] = [
-    &["updated", "updated_at", "last_updated", "lastmod", "modified", "modified_at"],
+    &[
+        "updated",
+        "updated_at",
+        "last_updated",
+        "lastmod",
+        "modified",
+        "modified_at",
+    ],
     &["date"],
     &["created", "created_at"],
 ];
@@ -139,7 +160,9 @@ fn digit_val(c: char) -> i64 {
 }
 
 fn py_int(s: &str) -> i64 {
-    s.chars().fold(0i64, |a, c| a.saturating_mul(10).saturating_add(digit_val(c)))
+    s.chars().fold(0i64, |a, c| {
+        a.saturating_mul(10).saturating_add(digit_val(c))
+    })
 }
 
 fn safe_date(y: &str, m: &str, d: &str) -> Option<NaiveDate> {
@@ -167,7 +190,8 @@ pub fn py_splitlines(text: &str) -> Vec<String> {
                 }
                 out.push(std::mem::take(&mut cur));
             }
-            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
+            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}'
+            | '\u{2029}' => {
                 out.push(std::mem::take(&mut cur));
             }
             _ => cur.push(c),
@@ -219,7 +243,11 @@ pub fn parse_dates(text: &str, exclude_slugs: bool) -> Vec<(NaiveDate, usize)> {
         for g in groups {
             let start = g[0].1;
             let end = g[g.len() - 1].2;
-            let bef = if start > 0 { text[..start].chars().next_back().unwrap_or(' ') } else { ' ' };
+            let bef = if start > 0 {
+                text[..start].chars().next_back().unwrap_or(' ')
+            } else {
+                ' '
+            };
             let aft: Vec<char> = text[end..].chars().take(3).collect();
             let slug_before = bef.is_ascii_alphanumeric() || matches!(bef, '_' | '/' | '-');
             let slug_after = match (aft.first(), aft.get(1)) {
@@ -247,18 +275,27 @@ fn max_date(dates: &[(NaiveDate, usize)]) -> Option<String> {
 }
 
 pub fn extract_path_date(path: &Path) -> Option<String> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     if let Some(c) = DAILY_FILE_RE.captures(&name) {
         return safe_date(&c[1], &c[2], &c[3]).map(iso);
     }
-    let stem = Path::new(&name).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = Path::new(&name)
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     max_date(&parse_dates(&stem, false))
 }
 
 fn heading_date_from_segments<S: AsRef<str>>(segs: &[S]) -> Option<String> {
     for seg in segs.iter().rev() {
         let seg = seg.as_ref();
-        if !seg.is_empty() && seg != "(no heading)" && let Some(d) = max_date(&parse_dates(seg, true)) {
+        if !seg.is_empty()
+            && seg != "(no heading)"
+            && let Some(d) = max_date(&parse_dates(seg, true))
+        {
             return Some(d);
         }
     }
@@ -274,16 +311,27 @@ pub fn extract_heading_date(heading_path: &str) -> Option<String> {
 }
 
 /// Python `extract_chunk_date` with explicit heading titles (filename > heading > body > fallback).
-pub fn extract_chunk_date(path: &Path, heading_titles: &[String], text: &str, doc_date_fallback: Option<&str>) -> Option<String> {
+pub fn extract_chunk_date(
+    path: &Path,
+    heading_titles: &[String],
+    text: &str,
+    doc_date_fallback: Option<&str>,
+) -> Option<String> {
     extract_path_date(path)
         .or_else(|| heading_date_from_segments(heading_titles))
         .or_else(|| max_date(&parse_dates(text, true)))
-        .or_else(|| doc_date_fallback.filter(|s| !s.is_empty()).map(str::to_string))
+        .or_else(|| {
+            doc_date_fallback
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
 }
 
 /// `YYYY-MM-DD.md` -> date.
 pub fn daily_file_date(file_name: &str) -> Option<NaiveDate> {
-    DAILY_FILE_RE.captures(file_name).and_then(|c| safe_date(&c[1], &c[2], &c[3]))
+    DAILY_FILE_RE
+        .captures(file_name)
+        .and_then(|c| safe_date(&c[1], &c[2], &c[3]))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -309,9 +357,15 @@ fn strip_dot_slash(s: &str) -> String {
 }
 
 /// One of `evergreen|bank|entity|daily|other`.
-pub fn classify_tier(rel_path: &str, memory_file_rel: Option<&str>, memory_dir_rel: Option<&str>) -> &'static str {
+pub fn classify_tier(
+    rel_path: &str,
+    memory_file_rel: Option<&str>,
+    memory_dir_rel: Option<&str>,
+) -> &'static str {
     let norm = strip_dot_slash(rel_path);
-    if let Some(mf) = memory_file_rel.filter(|s| !s.is_empty()) && norm == strip_dot_slash(mf) {
+    if let Some(mf) = memory_file_rel.filter(|s| !s.is_empty())
+        && norm == strip_dot_slash(mf)
+    {
         return "evergreen";
     }
     if norm == "MEMORY.md" {
@@ -322,12 +376,20 @@ pub fn classify_tier(rel_path: &str, memory_file_rel: Option<&str>, memory_dir_r
         None => vec!["memory".to_string()],
         Some(md) => {
             let md = md.replace('\\', "/");
-            md.trim().trim_matches('/').split('/').filter(|p| !p.is_empty() && *p != ".").map(str::to_string).collect()
+            md.trim()
+                .trim_matches('/')
+                .split('/')
+                .filter(|p| !p.is_empty() && *p != ".")
+                .map(str::to_string)
+                .collect()
         }
     };
     let sub: &[&str] = if !dir_parts.is_empty()
         && parts.len() > dir_parts.len()
-        && parts[..dir_parts.len()].iter().zip(&dir_parts).all(|(a, b)| a == b)
+        && parts[..dir_parts.len()]
+            .iter()
+            .zip(&dir_parts)
+            .all(|(a, b)| a == b)
     {
         &parts[dir_parts.len()..]
     } else {
@@ -372,7 +434,12 @@ pub fn format_frontmatter_summary(fm: &FmMeta) -> String {
     parts.join(" | ")
 }
 
-pub fn format_chunk_meta(rel_path: &str, heading_path: &str, doc_date: Option<&str>, fm: Option<&FmMeta>) -> String {
+pub fn format_chunk_meta(
+    rel_path: &str,
+    heading_path: &str,
+    doc_date: Option<&str>,
+    fm: Option<&FmMeta>,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
     let rp = rel_path.trim();
     if !rp.is_empty() {
@@ -392,7 +459,11 @@ pub fn format_chunk_meta(rel_path: &str, heading_path: &str, doc_date: Option<&s
     if !dd.is_empty() {
         parts.push(dd.to_string());
     }
-    if parts.is_empty() { String::new() } else { format!("[{}]", parts.join(" | ")) }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("[{}]", parts.join(" | "))
+    }
 }
 
 fn cap_mid(s: &str, n: i64) -> String {
@@ -401,12 +472,20 @@ fn cap_mid(s: &str, n: i64) -> String {
         return s.to_string();
     }
     if n <= 5 {
-        return if n <= 1 { cslice(s, 0, n.max(0) as usize) } else { cslice(s, 0, (n - 1) as usize) + "…" };
+        return if n <= 1 {
+            cslice(s, 0, n.max(0) as usize)
+        } else {
+            cslice(s, 0, (n - 1) as usize) + "…"
+        };
     }
     let h = (n - 3).div_euclid(2);
     let tail = (n - 3 - h) as usize;
     let lu = l as usize;
-    format!("{} … {}", cslice(s, 0, h as usize).trim_end(), cslice(s, lu - tail.min(lu), lu).trim_start())
+    format!(
+        "{} … {}",
+        cslice(s, 0, h as usize).trim_end(),
+        cslice(s, lu - tail.min(lu), lu).trim_start()
+    )
 }
 
 pub fn format_indexed_text(meta: &str, text: &str) -> String {
@@ -427,10 +506,20 @@ pub fn format_indexed_text_with(meta: &str, text: &str, max_meta_chars: usize) -
             if parts.len() >= 2 {
                 let last = parts[parts.len() - 1];
                 let has_d = parts.len() >= 3 && DATE_ISO_FULL_RE.is_match(last);
-                let (dp, hp) =
-                    if has_d { (last.to_string(), parts[1..parts.len() - 1].join(" | ")) } else { (String::new(), parts[1..].join(" | ")) };
-                let dlen = if dp.is_empty() { 0 } else { 3 + clen(&dp) as i64 };
-                let pp = cap_mid(parts[0], 16.max((mx - 2 - if hp.is_empty() { 0 } else { 3 } - dlen).div_euclid(3)));
+                let (dp, hp) = if has_d {
+                    (last.to_string(), parts[1..parts.len() - 1].join(" | "))
+                } else {
+                    (String::new(), parts[1..].join(" | "))
+                };
+                let dlen = if dp.is_empty() {
+                    0
+                } else {
+                    3 + clen(&dp) as i64
+                };
+                let pp = cap_mid(
+                    parts[0],
+                    16.max((mx - 2 - if hp.is_empty() { 0 } else { 3 } - dlen).div_euclid(3)),
+                );
                 let rem = mx - 2 - clen(&pp) as i64 - dlen;
                 let mut items = vec![pp];
                 if !hp.is_empty() && rem > 6 {
@@ -440,7 +529,11 @@ pub fn format_indexed_text_with(meta: &str, text: &str, max_meta_chars: usize) -
                     items.push(dp);
                 }
                 let cand = format!("[{}]", items.join(" | "));
-                meta = if clen(&cand) as i64 <= mx { cand } else { format!("[{}]", cap_mid(&inner, mx - 2)) };
+                meta = if clen(&cand) as i64 <= mx {
+                    cand
+                } else {
+                    format!("[{}]", cap_mid(&inner, mx - 2))
+                };
             } else {
                 meta = format!("[{}]", cap_mid(&inner, mx - 2));
             }
@@ -472,7 +565,9 @@ pub fn is_fence_closer(line: &str, fence_char: char, fence_len: usize) -> bool {
 
 /// ATX heading: returns `(level, title)` (up to 3 leading spaces allowed).
 pub fn match_heading(line: &str) -> Option<(usize, String)> {
-    HEADING_RE.captures(line).map(|c| (c[1].len(), c[2].trim().to_string()))
+    HEADING_RE
+        .captures(line)
+        .map(|c| (c[1].len(), c[2].trim().to_string()))
 }
 
 /// `(?:\b|_{1,3}(?![A-Za-z0-9_]))` right after `OPEN`.
@@ -489,7 +584,8 @@ fn open_tail_ok(rest: &str) -> bool {
 }
 
 fn prefix_then_open_tail(rx: &Regex, line: &str) -> bool {
-    rx.find(line).is_some_and(|m| open_tail_ok(&line[m.end()..]))
+    rx.find(line)
+        .is_some_and(|m| open_tail_ok(&line[m.end()..]))
 }
 
 /// Python `OPEN_MARKER_RE.match(line)` (`⏳ OPEN` task marker at line start, optional list/heading/checkbox/emphasis prefix).
@@ -509,7 +605,9 @@ fn fm_md_match(line: &str) -> bool {
 }
 
 fn run_len(c: &[char], p: usize, ch: char) -> usize {
-    c.get(p..).map(|s| s.iter().take_while(|&&x| x == ch).count()).unwrap_or(0)
+    c.get(p..)
+        .map(|s| s.iter().take_while(|&&x| x == ch).count())
+        .unwrap_or(0)
 }
 
 fn word_at(c: &[char], p: usize, w: &str) -> bool {
@@ -565,7 +663,13 @@ fn task_open_at(c: &[char], p: usize) -> Option<usize> {
 fn task_done_at(c: &[char], p: usize) -> Option<usize> {
     match c.get(p) {
         Some('✅') => return Some(p + 1),
-        Some('☑') => return Some(if c.get(p + 1) == Some(&'\u{fe0f}') { p + 2 } else { p + 1 }),
+        Some('☑') => {
+            return Some(if c.get(p + 1) == Some(&'\u{fe0f}') {
+                p + 2
+            } else {
+                p + 1
+            });
+        }
         Some('✔') => {
             let r = skip_ws(c, p + 1);
             if word_at(c, r, "DONE") {
@@ -614,7 +718,9 @@ fn sub_all(s: &str, at: impl Fn(&[char], usize) -> Option<usize>) -> Option<Stri
 }
 
 fn is_task_heading(line: &str) -> bool {
-    let Some(c) = HEADING_RE.captures(line) else { return false };
+    let Some(c) = HEADING_RE.captures(line) else {
+        return false;
+    };
     let mut rem = c[2].trim().to_string();
     if rem.is_empty() {
         return false;
@@ -690,7 +796,9 @@ fn exempt_lines(norm: &[String]) -> HashSet<usize> {
             }
             continue;
         }
-        let Some(v) = yaml_line_value(line) else { continue };
+        let Some(v) = yaml_line_value(line) else {
+            continue;
+        };
         let v = v.trim();
         if BLOCK_RE.is_match(v) {
             block = Some(indent_of(line));
@@ -729,7 +837,9 @@ fn has_invalid_plain_timestamp(norm: &[String], exempt: &HashSet<usize>) -> bool
         if exempt.contains(&i) {
             return false;
         }
-        let Some(v) = yaml_line_value(line) else { return false };
+        let Some(v) = yaml_line_value(line) else {
+            return false;
+        };
         let v = strip_yaml_comment(v.trim());
         if !is_plain_start(v) {
             return false;
@@ -749,16 +859,27 @@ fn parse_yaml_frontmatter(block: &[String]) -> Option<serde_yaml_ng::Mapping> {
     if block.is_empty() {
         return None;
     }
-    let norm: Vec<String> = block.iter().map(|r| r.trim_end_matches(['\r', '\n']).to_string()).collect();
-    let Ok(Yaml::Mapping(map)) = serde_yaml_ng::from_str::<Yaml>(&norm.join("\n")) else { return None };
+    let norm: Vec<String> = block
+        .iter()
+        .map(|r| r.trim_end_matches(['\r', '\n']).to_string())
+        .collect();
+    let Ok(Yaml::Mapping(map)) = serde_yaml_ng::from_str::<Yaml>(&norm.join("\n")) else {
+        return None;
+    };
     let exempt = exempt_lines(&norm);
-    if norm.iter().enumerate().any(|(i, r)| !exempt.contains(&i) && fm_md_match(r)) {
+    if norm
+        .iter()
+        .enumerate()
+        .any(|(i, r)| !exempt.contains(&i) && fm_md_match(r))
+    {
         return None;
     }
     if has_invalid_plain_timestamp(&norm, &exempt) {
         return None;
     }
-    let keys_ok = map.keys().all(|k| matches!(k, Yaml::String(s) if !s.trim().is_empty()));
+    let keys_ok = map
+        .keys()
+        .all(|k| matches!(k, Yaml::String(s) if !s.trim().is_empty()));
     (!map.is_empty() && keys_ok).then_some(map)
 }
 
@@ -789,7 +910,10 @@ fn yaml_key(k: &Yaml) -> Option<String> {
     }
 }
 
-pub fn extract_frontmatter_date(frontmatter_lines: &[String], prefer_updated: bool) -> Option<String> {
+pub fn extract_frontmatter_date(
+    frontmatter_lines: &[String],
+    prefer_updated: bool,
+) -> Option<String> {
     let (fm_end, data) = find_frontmatter(frontmatter_lines);
     let data = data?;
     if fm_end <= 2 || data.is_empty() {
@@ -810,10 +934,21 @@ pub fn extract_frontmatter_date(frontmatter_lines: &[String], prefer_updated: bo
             }
         }
     }
-    let tiers = if prefer_updated { FM_FRESHNESS_TIERS } else { FM_TIERS };
+    let tiers = if prefer_updated {
+        FM_FRESHNESS_TIERS
+    } else {
+        FM_TIERS
+    };
     for tier in tiers {
-        let ds: Vec<NaiveDate> =
-            tier.iter().flat_map(|k| found.iter().filter(move |(fk, _)| fk == k).flat_map(|(_, v)| v.iter().copied())).collect();
+        let ds: Vec<NaiveDate> = tier
+            .iter()
+            .flat_map(|k| {
+                found
+                    .iter()
+                    .filter(move |(fk, _)| fk == k)
+                    .flat_map(|(_, v)| v.iter().copied())
+            })
+            .collect();
         if let Some(d) = ds.into_iter().max() {
             return Some(iso(d));
         }
@@ -832,9 +967,17 @@ fn yaml_scalar_str(v: &Yaml) -> Option<String> {
 fn norm_str_list(v: Option<&Yaml>) -> Vec<String> {
     let raw: Vec<String> = match v {
         Some(Yaml::String(s)) => {
-            if s.contains(',') { s.split(',').map(|x| x.trim().to_string()).collect() } else { vec![s.trim().to_string()] }
+            if s.contains(',') {
+                s.split(',').map(|x| x.trim().to_string()).collect()
+            } else {
+                vec![s.trim().to_string()]
+            }
         }
-        Some(Yaml::Sequence(seq)) => seq.iter().filter_map(yaml_scalar_str).map(|s| s.trim().to_string()).collect(),
+        Some(Yaml::Sequence(seq)) => seq
+            .iter()
+            .filter_map(yaml_scalar_str)
+            .map(|s| s.trim().to_string())
+            .collect(),
         _ => vec![],
     };
     let mut out: Vec<String> = Vec::new();
@@ -848,7 +991,11 @@ fn norm_str_list(v: Option<&Yaml>) -> Vec<String> {
 
 /// Python `isinstance(v, str)` for a top-level key, honouring PyYAML's YAML 1.1 typing of single-line plain scalars.
 fn fm_str_value(lines: &[String], data: &serde_yaml_ng::Mapping, key: &str) -> Option<String> {
-    let v = data.iter().filter(|(k, _)| yaml_key(k).as_deref() == Some(key)).map(|(_, v)| v).last()?;
+    let v = data
+        .iter()
+        .filter(|(k, _)| yaml_key(k).as_deref() == Some(key))
+        .map(|(_, v)| v)
+        .last()?;
     let raw = lines
         .iter()
         .filter(|l| !l.starts_with([' ', '\t']))
@@ -860,7 +1007,9 @@ fn fm_str_value(lines: &[String], data: &serde_yaml_ng::Mapping, key: &str) -> O
         if YAML11_NONSTR_RE.is_match(&raw) || YAML11_TIMESTAMP_RE.is_match(&raw) {
             return None;
         }
-        if !matches!(v, Yaml::String(_)) && matches!(v, Yaml::Number(_) | Yaml::Bool(_) | Yaml::Null) {
+        if !matches!(v, Yaml::String(_))
+            && matches!(v, Yaml::Number(_) | Yaml::Bool(_) | Yaml::Null)
+        {
             return Some(raw);
         }
     }
@@ -872,14 +1021,29 @@ fn fm_str_value(lines: &[String], data: &serde_yaml_ng::Mapping, key: &str) -> O
 
 pub fn extract_frontmatter_meta(frontmatter_lines: &[String]) -> FmMeta {
     let (fm_end, data) = find_frontmatter(frontmatter_lines);
-    let Some(data) = data else { return FmMeta::default() };
+    let Some(data) = data else {
+        return FmMeta::default();
+    };
     if fm_end <= 2 || data.is_empty() {
         return FmMeta::default();
     }
     let body = &frontmatter_lines[1..fm_end - 1];
-    let get = |key: &str| fm_str_value(body, &data, key).map(|s| collapse_ws(&s)).filter(|s| !s.is_empty());
-    let lowered = |key: &str| data.iter().filter(|(k, _)| yaml_key(k).as_deref() == Some(key)).map(|(_, v)| v).last();
-    let mut out = FmMeta { title: get("title"), role: get("role"), ..Default::default() };
+    let get = |key: &str| {
+        fm_str_value(body, &data, key)
+            .map(|s| collapse_ws(&s))
+            .filter(|s| !s.is_empty())
+    };
+    let lowered = |key: &str| {
+        data.iter()
+            .filter(|(k, _)| yaml_key(k).as_deref() == Some(key))
+            .map(|(_, v)| v)
+            .last()
+    };
+    let mut out = FmMeta {
+        title: get("title"),
+        role: get("role"),
+        ..Default::default()
+    };
     for key in ["summary", "description"] {
         if let Some(s) = get(key) {
             out.summary = Some(s);
@@ -946,7 +1110,9 @@ pub fn target_files(cfg: &AppConfig) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     let mut stack = vec![(mdir.clone(), true)];
     while let Some((cur, is_root)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&cur) else { continue };
+        let Ok(rd) = std::fs::read_dir(&cur) else {
+            continue;
+        };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if is_root && cfg.excluded_dirs.contains(&name) {
@@ -958,7 +1124,8 @@ pub fn target_files(cfg: &AppConfig) -> Vec<PathBuf> {
             } else if name.to_lowercase().ends_with(".md") {
                 let fp = e.path();
                 if ft.is_symlink() {
-                    let target = std::fs::canonicalize(&fp).unwrap_or_else(|_| resolve_lenient(&fp));
+                    let target =
+                        std::fs::canonicalize(&fp).unwrap_or_else(|_| resolve_lenient(&fp));
                     if !target.starts_with(&mdir_real) {
                         continue;
                     }
@@ -990,20 +1157,28 @@ pub fn rel_display(p: &Path, root: Option<&Path>) -> String {
 pub fn read_note_lines(path: &Path) -> Result<Vec<String>> {
     let bytes = std::fs::read(path)?;
     let text = String::from_utf8_lossy(&bytes);
-    Ok(py_splitlines(text.strip_prefix('\u{feff}').unwrap_or(&text)))
+    Ok(py_splitlines(
+        text.strip_prefix('\u{feff}').unwrap_or(&text),
+    ))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // chunking
 
-const LINE_SPLIT_TIERS: [&[&str]; 3] = [&["。", ". ", "! ", "? ", "！", "？"], &["; ", "、", ", "], &[" "]];
+const LINE_SPLIT_TIERS: [&[&str]; 3] = [
+    &["。", ". ", "! ", "? ", "！", "？"],
+    &["; ", "、", ", "],
+    &[" "],
+];
 
 fn rfind_chars(hay: &[char], needle: &str) -> Option<usize> {
     let n: Vec<char> = needle.chars().collect();
     if n.len() > hay.len() {
         return None;
     }
-    (0..=hay.len() - n.len()).rev().find(|&i| hay[i..i + n.len()] == n[..])
+    (0..=hay.len() - n.len())
+        .rev()
+        .find(|&i| hay[i..i + n.len()] == n[..])
 }
 
 /// Split one over-long line at sentence/clause/space boundaries (Python `_split_long_line`).
@@ -1056,8 +1231,16 @@ struct Unit {
 pub fn chunk_file(path: &Path, max_chunk_chars: usize) -> Result<Vec<Chunk>> {
     let lines = read_note_lines(path)?;
     let fm_end = frontmatter_end_line(&lines);
-    let fm_date = if fm_end > 0 { extract_frontmatter_date(&lines[..fm_end], false) } else { None };
-    let fm_meta = if fm_end > 0 { extract_frontmatter_meta(&lines[..fm_end]) } else { FmMeta::default() };
+    let fm_date = if fm_end > 0 {
+        extract_frontmatter_date(&lines[..fm_end], false)
+    } else {
+        None
+    };
+    let fm_meta = if fm_end > 0 {
+        extract_frontmatter_meta(&lines[..fm_end])
+    } else {
+        FmMeta::default()
+    };
 
     let mut sections: Vec<Section> = Vec::new();
     let mut cur = Section {
@@ -1117,32 +1300,36 @@ pub fn chunk_file(path: &Path, max_chunk_chars: usize) -> Result<Vec<Chunk>> {
         if nb == 0 || (s.has_heading && nb == 1 && !keep_h) {
             continue;
         }
-        let mut emit = |lno: Option<usize>, end: Option<usize>, txt: &str, dtxt: &str, fb: Option<&str>| {
-            if txt.trim().is_empty() {
-                return;
-            }
-            let Some(lno) = lno else { return };
-            if !keep_h && s.has_heading && lno == s.start {
-                let non_b: Vec<String> = py_splitlines(txt).into_iter().filter(|l| !l.trim().is_empty()).collect();
-                if non_b.len() == 1 && HEADING_RE.is_match(&non_b[0]) {
+        let mut emit =
+            |lno: Option<usize>, end: Option<usize>, txt: &str, dtxt: &str, fb: Option<&str>| {
+                if txt.trim().is_empty() {
                     return;
                 }
-            }
-            let doc_date = path_date
-                .clone()
-                .or_else(|| heading_date_from_segments(&s.titles))
-                .or_else(|| max_date(&parse_dates(dtxt, true)))
-                .or_else(|| fb.filter(|x| !x.is_empty()).map(str::to_string));
-            chunks.push(Chunk {
-                heading: s.heading.clone(),
-                heading_path: s.heading_path.clone(),
-                start_line: lno,
-                end_line: end.unwrap_or(lno),
-                text: txt.to_string(),
-                doc_date,
-                fm_meta: fm_meta.clone(),
-            });
-        };
+                let Some(lno) = lno else { return };
+                if !keep_h && s.has_heading && lno == s.start {
+                    let non_b: Vec<String> = py_splitlines(txt)
+                        .into_iter()
+                        .filter(|l| !l.trim().is_empty())
+                        .collect();
+                    if non_b.len() == 1 && HEADING_RE.is_match(&non_b[0]) {
+                        return;
+                    }
+                }
+                let doc_date = path_date
+                    .clone()
+                    .or_else(|| heading_date_from_segments(&s.titles))
+                    .or_else(|| max_date(&parse_dates(dtxt, true)))
+                    .or_else(|| fb.filter(|x| !x.is_empty()).map(str::to_string));
+                chunks.push(Chunk {
+                    heading: s.heading.clone(),
+                    heading_path: s.heading_path.clone(),
+                    start_line: lno,
+                    end_line: end.unwrap_or(lno),
+                    text: txt.to_string(),
+                    doc_date,
+                    fm_meta: fm_meta.clone(),
+                });
+            };
 
         let mut units: Vec<Unit> = Vec::new();
         let mut p_lines: Vec<&String> = Vec::new();
@@ -1154,18 +1341,43 @@ pub fn chunk_file(path: &Path, max_chunk_chars: usize) -> Result<Vec<Chunk>> {
                 p_lines.push(ln);
             } else if let (false, Some(ps)) = (p_lines.is_empty(), p_start) {
                 let p_end = ps + p_lines.len() - 1;
-                let pt = p_lines.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n");
+                let pt = p_lines
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 if clen(&pt) <= max_chunk_chars {
-                    units.push(Unit { lno: ps, end: p_end, txt: pt.clone(), dtxt: pt, fb: fm_date.clone(), solo: false });
+                    units.push(Unit {
+                        lno: ps,
+                        end: p_end,
+                        txt: pt.clone(),
+                        dtxt: pt,
+                        fb: fm_date.clone(),
+                        solo: false,
+                    });
                 } else {
                     for (o, x) in p_lines.iter().enumerate() {
                         let lno = ps + o;
                         if clen(x) <= max_chunk_chars {
-                            units.push(Unit { lno, end: lno, txt: (*x).clone(), dtxt: (*x).clone(), fb: fm_date.clone(), solo: false });
+                            units.push(Unit {
+                                lno,
+                                end: lno,
+                                txt: (*x).clone(),
+                                dtxt: (*x).clone(),
+                                fb: fm_date.clone(),
+                                solo: false,
+                            });
                         } else {
                             let lfb = max_date(&parse_dates(x, true)).or_else(|| fm_date.clone());
                             for pc in split_long_line(x, max_chunk_chars) {
-                                units.push(Unit { lno, end: lno, txt: pc.clone(), dtxt: pc, fb: lfb.clone(), solo: true });
+                                units.push(Unit {
+                                    lno,
+                                    end: lno,
+                                    txt: pc.clone(),
+                                    dtxt: pc,
+                                    fb: lfb.clone(),
+                                    solo: true,
+                                });
                             }
                         }
                     }
@@ -1175,7 +1387,13 @@ pub fn chunk_file(path: &Path, max_chunk_chars: usize) -> Result<Vec<Chunk>> {
             }
         }
 
-        let (mut ct, mut cd, mut cl, mut ce, mut cfb) = (String::new(), String::new(), None::<usize>, None::<usize>, fm_date.clone());
+        let (mut ct, mut cd, mut cl, mut ce, mut cfb) = (
+            String::new(),
+            String::new(),
+            None::<usize>,
+            None::<usize>,
+            fm_date.clone(),
+        );
         for u in &units {
             if u.solo || (!ct.is_empty() && clen(&ct) + clen(&u.txt) + 1 > max_chunk_chars) {
                 emit(cl, ce, &ct, &cd, cfb.as_deref());
@@ -1186,10 +1404,18 @@ pub fn chunk_file(path: &Path, max_chunk_chars: usize) -> Result<Vec<Chunk>> {
             } else {
                 cl.get_or_insert(u.lno);
                 ce = Some(u.end);
-                ct = if ct.is_empty() { u.txt.clone() } else { format!("{ct}\n{}", u.txt) };
+                ct = if ct.is_empty() {
+                    u.txt.clone()
+                } else {
+                    format!("{ct}\n{}", u.txt)
+                };
                 cfb = u.fb.clone();
                 if !u.dtxt.is_empty() {
-                    cd = if cd.is_empty() { u.dtxt.clone() } else { format!("{cd}\n{}", u.dtxt) };
+                    cd = if cd.is_empty() {
+                        u.dtxt.clone()
+                    } else {
+                        format!("{cd}\n{}", u.dtxt)
+                    };
                 }
             }
         }
@@ -1199,10 +1425,18 @@ pub fn chunk_file(path: &Path, max_chunk_chars: usize) -> Result<Vec<Chunk>> {
     if chunks.is_empty() && fm_end > 0 {
         let fm_s = format_frontmatter_summary(&fm_meta);
         if !fm_s.is_empty() {
-            let title = fm_meta.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "(frontmatter)".to_string());
+            let title = fm_meta
+                .title
+                .clone()
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "(frontmatter)".to_string());
             chunks.push(Chunk {
                 heading: title.clone(),
-                heading_path: if title != "(frontmatter)" { title } else { String::new() },
+                heading_path: if title != "(frontmatter)" {
+                    title
+                } else {
+                    String::new()
+                },
                 start_line: 1,
                 end_line: fm_end,
                 text: fm_s,

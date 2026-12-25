@@ -48,12 +48,20 @@ fn not_aws_example(m: &str) -> bool {
 }
 
 fn real_url_password(m: &str) -> bool {
-    let Some(after_scheme) = m.split_once("://").map(|(_, r)| r) else { return false };
-    let Some((userinfo, _host)) = after_scheme.rsplit_once('@') else { return false };
-    let Some((_user, pw)) = userinfo.split_once(':') else { return false };
+    let Some(after_scheme) = m.split_once("://").map(|(_, r)| r) else {
+        return false;
+    };
+    let Some((userinfo, _host)) = after_scheme.rsplit_once('@') else {
+        return false;
+    };
+    let Some((_user, pw)) = userinfo.split_once(':') else {
+        return false;
+    };
     let lower = pw.to_ascii_lowercase();
-    const PLACEHOLDERS: [&str; 11] =
-        ["password", "pass", "passwd", "pwd", "secret", "changeme", "example", "xxxx", "xxxxxx", "redacted", "token"];
+    const PLACEHOLDERS: [&str; 11] = [
+        "password", "pass", "passwd", "pwd", "secret", "changeme", "example", "xxxx", "xxxxxx",
+        "redacted", "token",
+    ];
     !(pw.is_empty()
         || pw.starts_with(['<', '{', '$', '%', '*', '['])
         || pw.chars().all(|c| c == '*' || c == 'x' || c == 'X')
@@ -67,23 +75,83 @@ fn has_digit(m: &str) -> bool {
 fn pat(kind: &'static str, re: &str, preview: Preview, accept: fn(&str) -> bool) -> Pattern {
     // ASCII word boundaries: Unicode `\b` would not split a token from adjacent CJK text.
     let re = re.replace(r"\b", r"(?-u:\b)");
-    Pattern { kind, re: Regex::new(&re).expect("static secret pattern"), preview, accept }
+    Pattern {
+        kind,
+        re: Regex::new(&re).expect("static secret pattern"),
+        preview,
+        accept,
+    }
 }
 
 // Order matters: more specific patterns first (an earlier pattern wins overlapping spans).
 static PATTERNS: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
     vec![
-        pat("github_token", r"\bgh[pousr]_[A-Za-z0-9]{36}\b", Preview::Chars(4), always),
-        pat("github_pat", r"\bgithub_pat_[A-Za-z0-9_]{22,}", Preview::Chars(4), always),
-        pat("anthropic_key", r"\bsk-ant-[A-Za-z0-9_\-]{20,}", Preview::Chars(4), always),
-        pat("openai_key", r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{20,}", Preview::Chars(3), always),
-        pat("aws_access_key_id", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", Preview::Chars(4), not_aws_example),
-        pat("slack_token", r"\bxox[baprs]-[A-Za-z0-9\-]{10,}", Preview::Chars(4), always),
-        pat("google_api_key", r"\bAIza[0-9A-Za-z_\-]{35}", Preview::Chars(4), always),
-        pat("private_key", r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", Preview::Chars(4), always),
-        pat("url_credentials", r#"\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]+:[^\s/@]+@[^\s/)\]"'`>]+"#, Preview::Scheme, real_url_password),
-        pat("jwt", r"\beyJ[A-Za-z0-9_\-]{5,}\.eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}", Preview::Chars(3), always),
-        pat("bearer_token", r"(?i)\bBearer\s+[A-Za-z0-9._~+/\-]{20,}=*", Preview::Fixed("Bearer ****"), has_digit),
+        pat(
+            "github_token",
+            r"\bgh[pousr]_[A-Za-z0-9]{36}\b",
+            Preview::Chars(4),
+            always,
+        ),
+        pat(
+            "github_pat",
+            r"\bgithub_pat_[A-Za-z0-9_]{22,}",
+            Preview::Chars(4),
+            always,
+        ),
+        pat(
+            "anthropic_key",
+            r"\bsk-ant-[A-Za-z0-9_\-]{20,}",
+            Preview::Chars(4),
+            always,
+        ),
+        pat(
+            "openai_key",
+            r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{20,}",
+            Preview::Chars(3),
+            always,
+        ),
+        pat(
+            "aws_access_key_id",
+            r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+            Preview::Chars(4),
+            not_aws_example,
+        ),
+        pat(
+            "slack_token",
+            r"\bxox[baprs]-[A-Za-z0-9\-]{10,}",
+            Preview::Chars(4),
+            always,
+        ),
+        pat(
+            "google_api_key",
+            r"\bAIza[0-9A-Za-z_\-]{35}",
+            Preview::Chars(4),
+            always,
+        ),
+        pat(
+            "private_key",
+            r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----",
+            Preview::Chars(4),
+            always,
+        ),
+        pat(
+            "url_credentials",
+            r#"\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]+:[^\s/@]+@[^\s/)\]"'`>]+"#,
+            Preview::Scheme,
+            real_url_password,
+        ),
+        pat(
+            "jwt",
+            r"\beyJ[A-Za-z0-9_\-]{5,}\.eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}",
+            Preview::Chars(3),
+            always,
+        ),
+        pat(
+            "bearer_token",
+            r"(?i)\bBearer\s+[A-Za-z0-9._~+/\-]{20,}=*",
+            Preview::Fixed("Bearer ****"),
+            has_digit,
+        ),
     ]
 });
 
@@ -97,7 +165,10 @@ struct Span {
 fn mask(matched: &str, mode: Preview) -> String {
     match mode {
         Preview::Chars(n) => format!("{}****", matched.chars().take(n).collect::<String>()),
-        Preview::Scheme => format!("{}://****", matched.split_once("://").map_or("", |(s, _)| s)),
+        Preview::Scheme => format!(
+            "{}://****",
+            matched.split_once("://").map_or("", |(s, _)| s)
+        ),
         Preview::Fixed(s) => s.to_string(),
     }
 }
@@ -112,7 +183,12 @@ fn find_spans(text: &str) -> Vec<Span> {
             if spans.iter().any(|s| m.start() < s.end && s.start < m.end()) {
                 continue;
             }
-            spans.push(Span { kind: p.kind, start: m.start(), end: m.end(), preview: mask(m.as_str(), p.preview) });
+            spans.push(Span {
+                kind: p.kind,
+                start: m.start(),
+                end: m.end(),
+                preview: mask(m.as_str(), p.preview),
+            });
         }
     }
     spans.sort_by_key(|s| s.start);
@@ -127,7 +203,12 @@ pub fn scan_secrets(text: &str) -> Vec<SecretFinding> {
             let before = &text[..s.start];
             let line = before.matches('\n').count() + 1;
             let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
-            SecretFinding { kind: s.kind.to_string(), line, col, preview: s.preview }
+            SecretFinding {
+                kind: s.kind.to_string(),
+                line,
+                col,
+                preview: s.preview,
+            }
         })
         .collect()
 }

@@ -33,10 +33,16 @@ fn pem() -> String {
     format!("{}{}{}", "-----BEGIN ", "RSA PRIVATE KEY", "-----")
 }
 fn url_creds() -> String {
-    format!("postgres://{}:{}@db.internal:5432/app", "admin", "s3cr3tPw0rd")
+    format!(
+        "postgres://{}:{}@db.internal:5432/app",
+        "admin", "s3cr3tPw0rd"
+    )
 }
 fn jwt() -> String {
-    format!("{}{}.{}{}.{}", "eyJ", "hbGciOiJIUzI1", "eyJ", "zdWIiOiIxMjM0NTY3", "abcdefghijKLMNop")
+    format!(
+        "{}{}.{}{}.{}",
+        "eyJ", "hbGciOiJIUzI1", "eyJ", "zdWIiOiIxMjM0NTY3", "abcdefghijKLMNop"
+    )
 }
 fn bearer_tok() -> String {
     "abcd1234efgh5678ijkl9012".to_string()
@@ -63,7 +69,11 @@ fn detects_every_pattern_with_masked_preview() {
         (pem(), "private_key", "----****"),
         (url_creds(), "url_credentials", "postgres://****"),
         (jwt(), "jwt", "eyJ****"),
-        (format!("Authorization: Bearer {}", bearer_tok()), "bearer_token", "Bearer ****"),
+        (
+            format!("Authorization: Bearer {}", bearer_tok()),
+            "bearer_token",
+            "Bearer ****",
+        ),
     ];
     for (secret, kind, preview) in cases {
         let text = format!("note: {secret} end");
@@ -109,7 +119,13 @@ fn all_github_prefixes_match() {
 
 #[test]
 fn pem_variants() {
-    for label in ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "ENCRYPTED PRIVATE KEY"] {
+    for label in [
+        "PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+    ] {
         let s = format!("-----BEGIN {label}-----\nMIIE...\n-----END {label}-----");
         assert_eq!(one(&s).kind, "private_key", "{label}");
     }
@@ -129,14 +145,34 @@ fn positions_are_one_based_chars() {
 
 #[test]
 fn multiple_findings_are_ordered_and_counted() {
-    let text = format!("{}\nmid {}\n{} and {}", aws(), gh_token(), slack(), anthropic());
+    let text = format!(
+        "{}\nmid {}\n{} and {}",
+        aws(),
+        gh_token(),
+        slack(),
+        anthropic()
+    );
     let f = scan_secrets(&text);
     let kinds: Vec<&str> = f.iter().map(|x| x.kind.as_str()).collect();
-    assert_eq!(kinds, ["aws_access_key_id", "github_token", "slack_token", "anthropic_key"]);
-    assert!(f.windows(2).all(|w| (w[0].line, w[0].col) < (w[1].line, w[1].col)));
+    assert_eq!(
+        kinds,
+        [
+            "aws_access_key_id",
+            "github_token",
+            "slack_token",
+            "anthropic_key"
+        ]
+    );
+    assert!(
+        f.windows(2)
+            .all(|w| (w[0].line, w[0].col) < (w[1].line, w[1].col))
+    );
     let (red, n) = redact_text(&text);
     assert_eq!(n, 4);
-    assert!(scan_secrets(&red).is_empty(), "redaction must be idempotent: {red}");
+    assert!(
+        scan_secrets(&red).is_empty(),
+        "redaction must be idempotent: {red}"
+    );
 }
 
 #[test]
@@ -168,7 +204,11 @@ fn no_false_positives_on_prose_and_near_misses() {
         "just a normal memory note: 今後は丁寧に説明する",
     ];
     for n in negatives {
-        assert!(scan_secrets(n).is_empty(), "false positive on {n:?}: {:?}", scan_secrets(n));
+        assert!(
+            scan_secrets(n).is_empty(),
+            "false positive on {n:?}: {:?}",
+            scan_secrets(n)
+        );
         assert_eq!(redact_text(n), (n.to_string(), 0));
     }
     let example = format!("{}{}{}", "AKI", "A", "IOSFODNN7EXAMPLE");
@@ -199,5 +239,8 @@ fn empty_and_unicode_input() {
     assert_eq!(redact_text(""), (String::new(), 0));
     let s = format!("日本語🙂{}終わり", gh_token());
     let (red, n) = redact_text(&s);
-    assert_eq!((red.as_str(), n), ("日本語🙂[REDACTED:github_token]終わり", 1));
+    assert_eq!(
+        (red.as_str(), n),
+        ("日本語🙂[REDACTED:github_token]終わり", 1)
+    );
 }

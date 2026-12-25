@@ -23,7 +23,6 @@ name = "muse-memory"
 path = "src/bin/muse-memory.rs"
 
 [dependencies]
-anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive", "env"] }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "copy-dylibs", "api-31"] }
@@ -34,7 +33,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml_ng = "0.10"
 sha2 = "0.10"
 tempfile = "3"
-thiserror = "2"
 tokenizers = { version = "1", default-features = false, features = ["serialize", "normalizers", "unigram", "bpe", "wordpiece", "wordlevel", "unicode-scripts", "regex", "convert", "parallelism"] }
 toml = "1"
 unicode-general-category = "1"

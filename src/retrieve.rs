@@ -20,8 +20,10 @@ use crate::chunking::{self, FmMeta};
 use crate::config::{self, AppConfig};
 use crate::error::{Error, Result};
 
-static HASH_LINE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^L([0-9]+)(?:-L?([0-9]+))?$").unwrap());
-static COLON_LINE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":([0-9]+)(?:-([0-9]+))?$").unwrap());
+static HASH_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^L([0-9]+)(?:-L?([0-9]+))?$").unwrap());
+static COLON_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r":([0-9]+)(?:-([0-9]+))?$").unwrap());
 
 /// Default `max_chars` for [`get_memory`].
 pub const DEFAULT_MAX_CHARS: usize = 24_000;
@@ -42,7 +44,14 @@ pub struct GetOptions<'a> {
 
 impl Default for GetOptions<'_> {
     fn default() -> Self {
-        GetOptions { start_line: None, end_line: None, context: 0, section: false, heading: None, max_chars: DEFAULT_MAX_CHARS }
+        GetOptions {
+            start_line: None,
+            end_line: None,
+            context: 0,
+            section: false,
+            heading: None,
+            max_chars: DEFAULT_MAX_CHARS,
+        }
     }
 }
 
@@ -64,7 +73,8 @@ pub struct MemoryResult {
 }
 
 fn parse_num(s: &str, raw: &str) -> Result<usize> {
-    s.parse::<usize>().map_err(|_| Error::invalid(format!("Invalid line range in target: {raw:?}")))
+    s.parse::<usize>()
+        .map_err(|_| Error::invalid(format!("Invalid line range in target: {raw:?}")))
 }
 
 fn range_of(start: &str, end: Option<&str>, raw: &str) -> Result<(usize, usize)> {
@@ -74,7 +84,9 @@ fn range_of(start: &str, end: Option<&str>, raw: &str) -> Result<(usize, usize)>
         None => s,
     };
     if s < 1 || e < s {
-        return Err(Error::invalid(format!("Invalid line range in target: {raw:?}")));
+        return Err(Error::invalid(format!(
+            "Invalid line range in target: {raw:?}"
+        )));
     }
     Ok((s, e))
 }
@@ -93,7 +105,9 @@ pub fn parse_target(target: &str) -> Result<(String, Option<usize>, Option<usize
         };
         let (s, e) = range_of(&m[1], m.get(2).map(|x| x.as_str()), raw)?;
         if path_part.trim().is_empty() {
-            return Err(Error::invalid(format!("Missing file path in target: {raw:?}")));
+            return Err(Error::invalid(format!(
+                "Missing file path in target: {raw:?}"
+            )));
         }
         return Ok((path_part.trim().to_string(), Some(s), Some(e)));
     }
@@ -120,7 +134,10 @@ fn expanduser(raw: &str) -> PathBuf {
 
 /// Read `path` as UTF-8 (lossy), refusing symlinks; BOM stripped, split like Python `str.splitlines()`.
 fn read_lines_nofollow(path: &Path) -> Result<Vec<String>> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let refuse = || Error::invalid(format!("Refusing to follow symlink while reading: {name}"));
     if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err(refuse());
@@ -146,7 +163,10 @@ fn read_lines_nofollow(path: &Path) -> Result<Vec<String>> {
         Err(e) => return Err(e.into()),
     };
     let (opened, at_path) = (file.metadata()?, std::fs::symlink_metadata(path)?);
-    if at_path.file_type().is_symlink() || opened.dev() != at_path.dev() || opened.ino() != at_path.ino() {
+    if at_path.file_type().is_symlink()
+        || opened.dev() != at_path.dev()
+        || opened.ino() != at_path.ino()
+    {
         return Err(refuse());
     }
     let mut buf = Vec::new();
@@ -193,20 +213,27 @@ pub fn resolve_corpus_file(path_str: &str, cfg: &AppConfig) -> Result<(PathBuf, 
         return Err(Error::invalid("Target path cannot be empty"));
     }
     let raw_p = expanduser(cleaned);
-    let cand = if raw_p.is_absolute() { raw_p } else { cfg.root.join(raw_p) };
+    let cand = if raw_p.is_absolute() {
+        raw_p
+    } else {
+        cfg.root.join(raw_p)
+    };
     let real = config::resolve_lenient(&cand);
     let root_real = config::resolve_lenient(&cfg.root);
     let mut allowed = false;
-    let memory_file_ok = cfg
-        .memory_file
-        .as_ref()
-        .is_some_and(|mf| !chunking::is_escaping_default_anchor(mf, Some(&cfg.root)) && real == config::resolve_lenient(mf));
+    let memory_file_ok = cfg.memory_file.as_ref().is_some_and(|mf| {
+        !chunking::is_escaping_default_anchor(mf, Some(&cfg.root))
+            && real == config::resolve_lenient(mf)
+    });
     if memory_file_ok {
         allowed = true;
     } else if !chunking::is_escaping_default_anchor(&cfg.memory_dir, Some(&cfg.root)) {
         let md_real = config::resolve_lenient(&cfg.memory_dir);
         if let Ok(rel_in_md) = real.strip_prefix(&md_real) {
-            let parts: Vec<String> = rel_in_md.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            let parts: Vec<String> = rel_in_md
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
             let mut in_excluded = parts.len() >= 2 && cfg.excluded_dirs.contains(&parts[0]);
             if !in_excluded {
                 in_excluded = cfg.excluded_dirs.iter().any(|ex| {
@@ -218,16 +245,25 @@ pub fn resolve_corpus_file(path_str: &str, cfg: &AppConfig) -> Result<(PathBuf, 
         }
     }
     if !allowed {
-        return Err(Error::invalid(format!("Refusing to read path outside configured memory corpus: {cleaned}")));
+        return Err(Error::invalid(format!(
+            "Refusing to read path outside configured memory corpus: {cleaned}"
+        )));
     }
-    if !real.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
-        return Err(Error::invalid(format!("Only Markdown (.md) corpus files can be read: {cleaned}")));
+    if !real
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+    {
+        return Err(Error::invalid(format!(
+            "Only Markdown (.md) corpus files can be read: {cleaned}"
+        )));
     }
     if !real.exists() {
         return Err(Error::NotFound(format!("Memory file not found: {cleaned}")));
     }
     if !real.is_file() {
-        return Err(Error::invalid(format!("Target path is not a regular file: {cleaned}")));
+        return Err(Error::invalid(format!(
+            "Target path is not a regular file: {cleaned}"
+        )));
     }
     let rel = chunking::rel_display(&real, Some(&root_real));
     Ok((real, rel))
@@ -271,8 +307,17 @@ fn scan_headings(lines: &[String], fm_end: usize) -> Vec<Heading> {
                 stack.pop();
             }
             stack.push((level, title.clone()));
-            let path = stack.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" > ");
-            out.push(Heading { line: i, level, title, path });
+            let path = stack
+                .iter()
+                .map(|(_, t)| t.as_str())
+                .collect::<Vec<_>>()
+                .join(" > ");
+            out.push(Heading {
+                line: i,
+                level,
+                title,
+                path,
+            });
         }
     }
     out
@@ -293,11 +338,18 @@ fn heading_at_line(headings: &[Heading], line_no: usize) -> (String, String) {
 /// `(start, end, title, heading_path)` of the section opened by `headings[idx]`.
 fn bounds_of(headings: &[Heading], idx: usize, total: usize) -> (usize, usize, String, String) {
     let h = &headings[idx];
-    let end = headings[idx + 1..].iter().find(|n| n.level <= h.level).map_or(total, |n| n.line - 1);
+    let end = headings[idx + 1..]
+        .iter()
+        .find(|n| n.level <= h.level)
+        .map_or(total, |n| n.line - 1);
     (h.line, end.max(h.line), h.title.clone(), h.path.clone())
 }
 
-fn section_by_heading(headings: &[Heading], total: usize, query: &str) -> Result<(usize, usize, String, String)> {
+fn section_by_heading(
+    headings: &[Heading],
+    total: usize,
+    query: &str,
+) -> Result<(usize, usize, String, String)> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Err(Error::invalid("--heading cannot be empty"));
@@ -305,14 +357,23 @@ fn section_by_heading(headings: &[Heading], total: usize, query: &str) -> Result
     let idx = headings
         .iter()
         .position(|h| h.path.to_lowercase() == q || h.title.to_lowercase() == q)
-        .or_else(|| headings.iter().position(|h| h.path.to_lowercase().contains(&q) || h.title.to_lowercase().contains(&q)));
+        .or_else(|| {
+            headings.iter().position(|h| {
+                h.path.to_lowercase().contains(&q) || h.title.to_lowercase().contains(&q)
+            })
+        });
     match idx {
         Some(i) => Ok(bounds_of(headings, i, total)),
         None => Err(Error::invalid(format!("Heading not found: {query:?}"))),
     }
 }
 
-fn section_by_line(headings: &[Heading], total: usize, fm_end: usize, anchor: usize) -> (usize, usize, String, String) {
+fn section_by_line(
+    headings: &[Heading],
+    total: usize,
+    fm_end: usize,
+    anchor: usize,
+) -> (usize, usize, String, String) {
     let idx = headings.iter().rposition(|h| h.line <= anchor);
     match idx {
         Some(i) => bounds_of(headings, i, total),
@@ -339,10 +400,16 @@ fn fm_to_value(fm: &FmMeta) -> Value {
         m.insert("role".into(), Value::String(r.clone()));
     }
     if !fm.aliases.is_empty() {
-        m.insert("aliases".into(), Value::Array(fm.aliases.iter().cloned().map(Value::String).collect()));
+        m.insert(
+            "aliases".into(),
+            Value::Array(fm.aliases.iter().cloned().map(Value::String).collect()),
+        );
     }
     if !fm.tags.is_empty() {
-        m.insert("tags".into(), Value::Array(fm.tags.iter().cloned().map(Value::String).collect()));
+        m.insert(
+            "tags".into(),
+            Value::Array(fm.tags.iter().cloned().map(Value::String).collect()),
+        );
     }
     Value::Object(m)
 }
@@ -354,7 +421,11 @@ pub fn get_memory(target: &str, cfg: &AppConfig, opts: &GetOptions) -> Result<Me
     }
     let (path_part, parsed_start, parsed_end) = parse_target(target)?;
     let eff_start = opts.start_line.or(parsed_start);
-    let mut eff_end = opts.end_line.or(if opts.start_line.is_none() { parsed_end } else { opts.start_line });
+    let mut eff_end = opts.end_line.or(if opts.start_line.is_none() {
+        parsed_end
+    } else {
+        opts.start_line
+    });
     let mut eff_start = eff_start;
     if eff_start.is_none() && eff_end.is_some() {
         eff_start = Some(1);
@@ -371,7 +442,9 @@ pub fn get_memory(target: &str, cfg: &AppConfig, opts: &GetOptions) -> Result<Me
         if let Some(s) = eff_start
             && e < s
         {
-            return Err(Error::invalid(format!("end_line ({e}) cannot be less than start_line ({s})")));
+            return Err(Error::invalid(format!(
+                "end_line ({e}) cannot be less than start_line ({s})"
+            )));
         }
     }
 
@@ -379,7 +452,11 @@ pub fn get_memory(target: &str, cfg: &AppConfig, opts: &GetOptions) -> Result<Me
     let lines = read_lines_nofollow(&real)?;
     let total = lines.len();
     let fm_end = chunking::frontmatter_end_line(&lines);
-    let fm_meta = if fm_end > 0 { chunking::extract_frontmatter_meta(&lines[..fm_end]) } else { FmMeta::default() };
+    let fm_meta = if fm_end > 0 {
+        chunking::extract_frontmatter_meta(&lines[..fm_end])
+    } else {
+        FmMeta::default()
+    };
     let frontmatter = fm_to_value(&fm_meta);
     let headings = scan_headings(&lines, fm_end);
 
@@ -390,11 +467,14 @@ pub fn get_memory(target: &str, cfg: &AppConfig, opts: &GetOptions) -> Result<Me
         .filter(|m| m.exists())
         .map(|m| chunking::rel_display(&config::resolve_lenient(m), Some(&real_root)));
     let mem_dir_rel = chunking::memory_dir_rel(cfg, Some(&real_root));
-    let tier = chunking::classify_tier(&rel, memory_file_rel.as_deref(), mem_dir_rel.as_deref()).to_string();
+    let tier = chunking::classify_tier(&rel, memory_file_rel.as_deref(), mem_dir_rel.as_deref())
+        .to_string();
 
     if total == 0 {
         if let Some(s) = eff_start {
-            return Err(Error::invalid(format!("{rel} is empty (requested line {s})")));
+            return Err(Error::invalid(format!(
+                "{rel} is empty (requested line {s})"
+            )));
         }
         return Ok(MemoryResult {
             path: rel.clone(),
@@ -411,12 +491,17 @@ pub fn get_memory(target: &str, cfg: &AppConfig, opts: &GetOptions) -> Result<Me
         });
     }
 
-    let too_long = |n: usize| Error::invalid(format!("{rel} has only {total} lines (requested: {n})"));
+    let too_long =
+        |n: usize| Error::invalid(format!("{rel} has only {total} lines (requested: {n})"));
     let (s_line, e_line, h_title, h_path);
     if let Some(h) = opts.heading {
         (s_line, e_line, h_title, h_path) = section_by_heading(&headings, total, h)?;
     } else if opts.section {
-        let anchor = eff_start.unwrap_or(if fm_end < total { total.min(fm_end + 1) } else { 1 });
+        let anchor = eff_start.unwrap_or(if fm_end < total {
+            total.min(fm_end + 1)
+        } else {
+            1
+        });
         if anchor > total {
             return Err(too_long(anchor));
         }
@@ -459,7 +544,11 @@ pub fn get_memory(target: &str, cfg: &AppConfig, opts: &GetOptions) -> Result<Me
         kept.push((*ln).clone());
         acc += add_len;
     }
-    let actual_end = if kept.is_empty() { s_line } else { s_line + kept.len() - 1 };
+    let actual_end = if kept.is_empty() {
+        s_line
+    } else {
+        s_line + kept.len() - 1
+    };
     Ok(MemoryResult {
         path: rel.clone(),
         citation: chunking::format_citation(&rel, s_line, Some(actual_end)),
@@ -489,11 +578,31 @@ mod tests {
 
     #[test]
     fn parse_target_variants() {
-        assert_eq!(parse_target("MEMORY.md").unwrap(), ("MEMORY.md".into(), None, None));
-        assert_eq!(parse_target("a.md#L10-L25").unwrap(), ("a.md".into(), Some(10), Some(25)));
-        assert_eq!(parse_target("a.md#l4-8").unwrap(), ("a.md".into(), Some(4), Some(8)));
-        assert_eq!(parse_target("a.md:5-12").unwrap(), ("a.md".into(), Some(5), Some(12)));
-        for bad in ["", "  ", "a.md#bad", "a.md#L0", "a.md#L10-L5", "a.md:10-5", "#L1"] {
+        assert_eq!(
+            parse_target("MEMORY.md").unwrap(),
+            ("MEMORY.md".into(), None, None)
+        );
+        assert_eq!(
+            parse_target("a.md#L10-L25").unwrap(),
+            ("a.md".into(), Some(10), Some(25))
+        );
+        assert_eq!(
+            parse_target("a.md#l4-8").unwrap(),
+            ("a.md".into(), Some(4), Some(8))
+        );
+        assert_eq!(
+            parse_target("a.md:5-12").unwrap(),
+            ("a.md".into(), Some(5), Some(12))
+        );
+        for bad in [
+            "",
+            "  ",
+            "a.md#bad",
+            "a.md#L0",
+            "a.md#L10-L5",
+            "a.md:10-5",
+            "#L1",
+        ] {
             assert!(parse_target(bad).is_err(), "{bad}");
         }
     }

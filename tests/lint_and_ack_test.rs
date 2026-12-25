@@ -20,13 +20,27 @@ fn write(p: &Path, s: &str) {
 }
 
 fn cfg_for(root: &Path, cwd: &Path, f: impl FnOnce(&mut LoadOpts)) -> AppConfig {
-    let mut o = LoadOpts { root: Some(root.to_string_lossy().into_owned()), cwd: Some(cwd.to_path_buf()), ..Default::default() };
+    let mut o = LoadOpts {
+        root: Some(root.to_string_lossy().into_owned()),
+        cwd: Some(cwd.to_path_buf()),
+        ..Default::default()
+    };
     f(&mut o);
     config::load_config(&o).unwrap()
 }
 
-fn lint_files<'a>(files: &'a [PathBuf], root: &'a Path, today: NaiveDate, f: impl FnOnce(&mut LintOptions<'a>)) -> LintData {
-    let mut o = LintOptions { files: Some(files), root: Some(root), today: Some(today), ..Default::default() };
+fn lint_files<'a>(
+    files: &'a [PathBuf],
+    root: &'a Path,
+    today: NaiveDate,
+    f: impl FnOnce(&mut LintOptions<'a>),
+) -> LintData {
+    let mut o = LintOptions {
+        files: Some(files),
+        root: Some(root),
+        today: Some(today),
+        ..Default::default()
+    };
     f(&mut o);
     lint::collect_lint(&o).unwrap()
 }
@@ -61,31 +75,59 @@ fn conventions_default_three_categories_and_no_dropped_open() {
     let data = lint_files(&[f], &root, d(2026, 12, 8), |_| {});
     assert_eq!(data.mode, "conventions");
     assert!(data.stale.is_empty());
-    let overdue: Vec<_> = data.candidates.iter().filter(|c| c.kind == "open_overdue").collect();
+    let overdue: Vec<_> = data
+        .candidates
+        .iter()
+        .filter(|c| c.kind == "open_overdue")
+        .collect();
     assert_eq!(overdue.len(), 1);
     assert_eq!(overdue[0].priority, Some(0));
     assert_eq!(count_kind(&data, "open_today"), 1);
-    let nodl: Vec<_> = data.candidates.iter().filter(|c| c.kind == "open_no_deadline").collect();
+    let nodl: Vec<_> = data
+        .candidates
+        .iter()
+        .filter(|c| c.kind == "open_no_deadline")
+        .collect();
     assert_eq!(nodl.len(), 3);
-    assert!(nodl.iter().all(|c| c.priority == Some(1) && c.date.is_none()));
+    assert!(
+        nodl.iter()
+            .all(|c| c.priority == Some(1) && c.date.is_none())
+    );
     assert_eq!(data.upcoming_open.len(), 2);
     assert!(!kinds(&data).iter().any(|k| k.starts_with("heuristic_")));
 
-    let full: Value = serde_json::from_str(&lint::render_lint_json(&data, false, false).unwrap()).unwrap();
+    let full: Value =
+        serde_json::from_str(&lint::render_lint_json(&data, false, false).unwrap()).unwrap();
     assert_eq!(full["mode"], "conventions");
     assert_eq!(full["summary"]["open_overdue_or_today"], 2);
     assert_eq!(full["summary"]["open_no_deadline"], 3);
     assert_eq!(full["summary"]["upcoming_open_count"], 2);
     assert_eq!(full["items"].as_array().unwrap().len(), 5);
     for it in full["items"].as_array().unwrap() {
-        for k in ["ack_id", "path", "line", "date", "doc_date", "kind", "priority", "heading", "why", "text"] {
+        for k in [
+            "ack_id", "path", "line", "date", "doc_date", "kind", "priority", "heading", "why",
+            "text",
+        ] {
             assert!(it.get(k).is_some(), "missing {k}");
         }
     }
     let keys: Vec<&String> = full.as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["today", "mode", "only_action", "only_open", "summary", "items", "upcoming_open", "stale"]);
+    assert_eq!(
+        keys,
+        [
+            "today",
+            "mode",
+            "only_action",
+            "only_open",
+            "summary",
+            "items",
+            "upcoming_open",
+            "stale"
+        ]
+    );
 
-    let act: Value = serde_json::from_str(&lint::render_lint_json(&data, true, false).unwrap()).unwrap();
+    let act: Value =
+        serde_json::from_str(&lint::render_lint_json(&data, true, false).unwrap()).unwrap();
     assert_eq!(act["items"].as_array().unwrap().len(), 2);
     assert!(act.get("upcoming_open").is_none() && act.get("stale").is_none());
 }
@@ -109,11 +151,17 @@ fn bilingual_heuristics_opt_in_negated_completion_and_only_open() {
 - Still unconfirmed whether backup retention is 14 days.\n",
     );
     let today = d(2026, 12, 8);
-    let h = lint_files(std::slice::from_ref(&f), &root, today, |o| o.heuristics = true);
+    let h = lint_files(std::slice::from_ref(&f), &root, today, |o| {
+        o.heuristics = true
+    });
     assert_eq!(h.mode, "heuristics");
     let texts: Vec<&str> = h.candidates.iter().map(|c| c.text.as_str()).collect();
     let ks = kinds(&h);
-    assert!(ks.contains(&"open_overdue") && ks.contains(&"heuristic_deadline") && ks.contains(&"heuristic_pending"));
+    assert!(
+        ks.contains(&"open_overdue")
+            && ks.contains(&"heuristic_deadline")
+            && ks.contains(&"heuristic_pending")
+    );
     assert!(texts.iter().any(|t| t.contains("送信していない")));
     assert!(texts.iter().any(|t| t.contains("not yet completed")));
     assert!(texts.iter().any(|t| t.contains("NOT DONE")));
@@ -145,7 +193,11 @@ fn markdown_variants_and_english_report_rendering() {
     );
     let data = lint_files(&[f], &root, d(2026, 12, 8), |_| {});
     assert_eq!(data.candidates.len(), 2);
-    assert!(data.candidates.iter().all(|c| c.heading_path == "Real Heading"));
+    assert!(
+        data.candidates
+            .iter()
+            .all(|c| c.heading_path == "Real Heading")
+    );
     let md = lint::render_lint_report(&data, false, false);
     assert!(md.contains("# muse-memory lint report (2026-12-08 / mode=conventions)"));
     assert!(md.contains("## 1. ⏳ OPEN — Overdue / Due Today"));
@@ -158,15 +210,41 @@ fn markdown_variants_and_english_report_rendering() {
 fn ack_v2_key_compatibility_empty_until_duplicates_and_expiry() {
     let payload = "v2\0memory/2026-12-08.md\0H1 > H2\x002\0- ⏳ OPEN task";
     let digest = Sha256::digest(payload.as_bytes());
-    let expected: String = digest.iter().map(|b| format!("{b:02x}")).collect::<String>()[..16].to_string();
-    assert_eq!(ack::ack_key("memory/./2026-12-08.md", "  - ⏳ OPEN task  ", Some("H1 > H2"), 2).unwrap(), expected);
-    assert!(matches!(ack::ack_key("a", "b", None, 0), Err(Error::Invalid(_))));
+    let expected: String = digest
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()[..16]
+        .to_string();
+    assert_eq!(
+        ack::ack_key(
+            "memory/./2026-12-08.md",
+            "  - ⏳ OPEN task  ",
+            Some("H1 > H2"),
+            2
+        )
+        .unwrap(),
+        expected
+    );
+    assert!(matches!(
+        ack::ack_key("a", "b", None, 0),
+        Err(Error::Invalid(_))
+    ));
 
     for bad in ["", "   "] {
-        assert!(ack::parse_until_date(Some(bad)).unwrap_err().to_string().contains("cannot be empty"));
+        assert!(
+            ack::parse_until_date(Some(bad))
+                .unwrap_err()
+                .to_string()
+                .contains("cannot be empty")
+        );
     }
     assert_eq!(ack::parse_until_date(None).unwrap(), None);
-    assert_eq!(ack::parse_until_date(Some("2026-12-31")).unwrap().as_deref(), Some("2026-12-31"));
+    assert_eq!(
+        ack::parse_until_date(Some("2026-12-31"))
+            .unwrap()
+            .as_deref(),
+        Some("2026-12-31")
+    );
     assert!(ack::parse_until_date(Some("12/31/2026")).is_err());
 
     let tmp = tempfile::tempdir().unwrap();
@@ -185,10 +263,15 @@ fn ack_v2_key_compatibility_empty_until_duplicates_and_expiry() {
     let e = ack::resolve_line_ack(&root, "memory/2026-12-08.md", 2).unwrap_err();
     assert!(e.to_string().contains("frontmatter"), "{e}");
     let dup = "- ⏳ OPEN (due: 2026-12-01) Duplicate review item";
-    let e = ack::resolve_text_ack(&root, "memory/2026-12-08.md", dup, None, None, true).unwrap_err();
+    let e =
+        ack::resolve_text_ack(&root, "memory/2026-12-08.md", dup, None, None, true).unwrap_err();
     assert!(e.to_string().contains("Multiple lines match"), "{e}");
-    let r2 = ack::resolve_text_ack(&root, "memory/2026-12-08.md", dup, None, Some(2), true).unwrap();
-    assert_eq!((r2.occurrence, r2.heading_path.as_deref()), (2, Some("Sprint")));
+    let r2 =
+        ack::resolve_text_ack(&root, "memory/2026-12-08.md", dup, None, Some(2), true).unwrap();
+    assert_eq!(
+        (r2.occurrence, r2.heading_path.as_deref()),
+        (2, Some("Sprint"))
+    );
 
     ack::add_ack(
         &ack_file,
@@ -208,7 +291,14 @@ fn ack_v2_key_compatibility_empty_until_duplicates_and_expiry() {
     ack::add_ack(
         &ack_file,
         &fut.id,
-        &AddAckOpts { reason: "Expired snooze", until: Some("2026-12-07"), path: &r2.path, text: "future", today: Some(today), ..Default::default() },
+        &AddAckOpts {
+            reason: "Expired snooze",
+            until: Some("2026-12-07"),
+            path: &r2.path,
+            text: "future",
+            today: Some(today),
+            ..Default::default()
+        },
     )
     .unwrap();
 
@@ -217,7 +307,10 @@ fn ack_v2_key_compatibility_empty_until_duplicates_and_expiry() {
     assert_eq!(data.candidates.len(), 1);
     assert_eq!(data.upcoming_open.len(), 1);
     assert_eq!(data.acked_candidates.len(), 1);
-    assert_eq!(data.acked_candidates[0].ack.as_ref().unwrap().reason, "Deferred");
+    assert_eq!(
+        data.acked_candidates[0].ack.as_ref().unwrap().reason,
+        "Deferred"
+    );
 
     assert_eq!(ack::prune_expired_acks(&ack_file, Some(today)).unwrap(), 1);
     assert!(ack::remove_ack(&ack_file, &r2.id).unwrap().is_some());
@@ -225,8 +318,19 @@ fn ack_v2_key_compatibility_empty_until_duplicates_and_expiry() {
 
     let sym = tmp.path().join("sym-ack.json");
     std::os::unix::fs::symlink(tmp.path().join("target.json"), &sym).unwrap();
-    let e = ack::add_ack(&sym, "deadbeef", &AddAckOpts { reason: "x", ..Default::default() }).unwrap_err();
-    assert!(matches!(e, Error::AckLoad(_)) && e.to_string().contains("Symlinks"), "{e}");
+    let e = ack::add_ack(
+        &sym,
+        "deadbeef",
+        &AddAckOpts {
+            reason: "x",
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(e, Error::AckLoad(_)) && e.to_string().contains("Symlinks"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -236,16 +340,37 @@ fn ack_store_format_and_entry_fields() {
     ack::add_ack(
         &ack_file,
         "b-id",
-        &AddAckOpts { reason: " r ", path: "memory/./x.md", text: " t ", heading_path: "H", occurrence: Some(3), until: Some("2026-12-31"), today: Some(d(2026, 1, 2)) },
+        &AddAckOpts {
+            reason: " r ",
+            path: "memory/./x.md",
+            text: " t ",
+            heading_path: "H",
+            occurrence: Some(3),
+            until: Some("2026-12-31"),
+            today: Some(d(2026, 1, 2)),
+        },
     )
     .unwrap();
-    ack::add_ack(&ack_file, "a-id", &AddAckOpts { reason: "plain", occurrence: Some(1), today: Some(d(2026, 1, 2)), ..Default::default() }).unwrap();
+    ack::add_ack(
+        &ack_file,
+        "a-id",
+        &AddAckOpts {
+            reason: "plain",
+            occurrence: Some(1),
+            today: Some(d(2026, 1, 2)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&ack_file).unwrap()).unwrap();
     assert_eq!(raw["version"], 1);
     let keys: Vec<&String> = raw["entries"].as_object().unwrap().keys().collect();
     assert_eq!(keys, ["a-id", "b-id"]);
     let a = raw["entries"]["a-id"].as_object().unwrap();
-    assert_eq!(a.keys().collect::<Vec<_>>(), ["id", "path", "text", "reason", "until", "created_at"]);
+    assert_eq!(
+        a.keys().collect::<Vec<_>>(),
+        ["id", "path", "text", "reason", "until", "created_at"]
+    );
     assert!(a["until"].is_null());
     let b = &raw["entries"]["b-id"];
     assert_eq!(b["path"], "memory/x.md");
@@ -256,8 +381,28 @@ fn ack_store_format_and_entry_fields() {
     assert_eq!(b["created_at"], "2026-01-02");
     assert!(std::fs::read_to_string(&ack_file).unwrap().ends_with("}\n"));
 
-    assert!(ack::add_ack(&ack_file, " ", &AddAckOpts { reason: "x", ..Default::default() }).is_err());
-    assert!(ack::add_ack(&ack_file, "id", &AddAckOpts { reason: " ", ..Default::default() }).is_err());
+    assert!(
+        ack::add_ack(
+            &ack_file,
+            " ",
+            &AddAckOpts {
+                reason: "x",
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        ack::add_ack(
+            &ack_file,
+            "id",
+            &AddAckOpts {
+                reason: " ",
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
 
     // is_ack_active: until is inclusive, invalid date inactive, empty/None active
     let load = ack::load_acks(&ack_file, true).unwrap();
@@ -287,13 +432,31 @@ fn ack_corrupt_json_leaf_heading_and_concurrency() {
     assert_eq!(ack::load_acks(&bad, true).unwrap()["abc"].id, "abc");
 
     let root = tmp.path().join("vault");
-    write(&root.join("memory/2026-12-08.md"), "# Parent\n## ChildA\n- item\n## ChildB\n- item\n");
-    let r = ack::resolve_text_ack(&root, "memory/2026-12-08.md", "- item", Some("ChildB"), None, true).unwrap();
-    assert_eq!((r.heading_path.as_deref(), r.occurrence, r.id.len()), (Some("Parent > ChildB"), 1, 16));
+    write(
+        &root.join("memory/2026-12-08.md"),
+        "# Parent\n## ChildA\n- item\n## ChildB\n- item\n",
+    );
+    let r = ack::resolve_text_ack(
+        &root,
+        "memory/2026-12-08.md",
+        "- item",
+        Some("ChildB"),
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        (r.heading_path.as_deref(), r.occurrence, r.id.len()),
+        (Some("Parent > ChildB"), 1, 16)
+    );
 
-    let gone = ack::resolve_text_ack(&root, "memory/deleted.md", "- old", None, None, false).unwrap();
+    let gone =
+        ack::resolve_text_ack(&root, "memory/deleted.md", "- old", None, None, false).unwrap();
     assert_eq!(gone.id.len(), 16);
-    assert!(matches!(ack::resolve_text_ack(&root, "memory/deleted.md", "- old", None, None, true), Err(Error::NotFound(_))));
+    assert!(matches!(
+        ack::resolve_text_ack(&root, "memory/deleted.md", "- old", None, None, true),
+        Err(Error::NotFound(_))
+    ));
     assert!(ack::resolve_line_ack(&root, "memory/2026-12-08.md", 999).is_err());
     assert!(ack::resolve_line_ack(&root, "memory/2026-12-08.md", 0).is_err());
 
@@ -302,7 +465,15 @@ fn ack_corrupt_json_leaf_heading_and_concurrency() {
         .map(|i| {
             let f = ack_file.clone();
             std::thread::spawn(move || {
-                ack::add_ack(&f, &format!("id{i:04}"), &AddAckOpts { reason: "r", ..Default::default() }).unwrap();
+                ack::add_ack(
+                    &f,
+                    &format!("id{i:04}"),
+                    &AddAckOpts {
+                        reason: "r",
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
             })
         })
         .collect();
@@ -330,19 +501,43 @@ fn lint_with_app_config_acks_and_heuristics_only_action_report() {
     ack::add_ack(
         &cfg.lint_ack_file(),
         &r.id,
-        &AddAckOpts { reason: "Reviewed", path: &r.path, text: &r.text, heading_path: r.heading_path.as_deref().unwrap(), occurrence: Some(r.occurrence), today: Some(today), until: None },
+        &AddAckOpts {
+            reason: "Reviewed",
+            path: &r.path,
+            text: &r.text,
+            heading_path: r.heading_path.as_deref().unwrap(),
+            occurrence: Some(r.occurrence),
+            today: Some(today),
+            until: None,
+        },
     )
     .unwrap();
 
-    let acked = lint::collect_lint(&LintOptions { cfg: Some(&cfg), today: Some(today), heuristics: true, ..Default::default() }).unwrap();
+    let acked = lint::collect_lint(&LintOptions {
+        cfg: Some(&cfg),
+        today: Some(today),
+        heuristics: true,
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(acked.acked_count, 1);
     let md = lint::render_lint_report(&acked, true, false);
     assert!(md.contains("## 2. Heuristic Candidates"));
     assert!(!md.contains("## 3. ⏳ OPEN — Upcoming"));
     assert!(!md.contains("## 5. Stale Candidates"));
-    assert!(md.contains("- Suppressed by lint-ack: 1") || lint::render_lint_report(&acked, false, false).contains("- Suppressed by lint-ack: 1"));
+    assert!(
+        md.contains("- Suppressed by lint-ack: 1")
+            || lint::render_lint_report(&acked, false, false)
+                .contains("- Suppressed by lint-ack: 1")
+    );
 
-    let no_ack = lint::collect_lint(&LintOptions { cfg: Some(&cfg), today: Some(today), no_ack: true, ..Default::default() }).unwrap();
+    let no_ack = lint::collect_lint(&LintOptions {
+        cfg: Some(&cfg),
+        today: Some(today),
+        no_ack: true,
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(no_ack.acked_count, 0);
     assert_eq!(no_ack.candidates.len(), 1);
 }
@@ -352,40 +547,97 @@ fn today_date_min_and_30d_stale_boundary() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("vault");
     let f = root.join("memory/0001-01-01.md");
-    write(&f, "# Early\n- ⏳ OPEN (due: 0001-01-05) Early milestone\n- Still unconfirmed earliest status.\n");
+    write(
+        &f,
+        "# Early\n- ⏳ OPEN (due: 0001-01-05) Early milestone\n- Still unconfirmed earliest status.\n",
+    );
     let files = [f];
     let conv = lint_files(&files, &root, d(1, 1, 1), |_| {});
     assert_eq!(conv.upcoming_open.len(), 1);
     assert!(conv.stale.is_empty());
-    assert!(lint_files(&files, &root, d(1, 1, 1), |o| o.heuristics = true).stale.is_empty());
-    assert!(lint_files(&files, &root, d(1, 1, 30), |o| o.heuristics = true).stale.is_empty());
-    assert_eq!(lint_files(&files, &root, d(1, 1, 31), |o| o.heuristics = true).stale.len(), 1);
+    assert!(
+        lint_files(&files, &root, d(1, 1, 1), |o| o.heuristics = true)
+            .stale
+            .is_empty()
+    );
+    assert!(
+        lint_files(&files, &root, d(1, 1, 30), |o| o.heuristics = true)
+            .stale
+            .is_empty()
+    );
+    assert_eq!(
+        lint_files(&files, &root, d(1, 1, 31), |o| o.heuristics = true)
+            .stale
+            .len(),
+        1
+    );
 }
 
 #[test]
 fn bank_exclusion_and_muse_health_diagnostics() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("vault");
-    write(&root.join("MEMORY.md"), &format!("# Memory\n- Updated 2026-11-01\n- ⏳ OPEN (due: 2026-12-01) Root task\n{}\n", "x".repeat(6200)));
-    write(&root.join("AGENTS.md"), &format!("# Agents\n{}\n", "y".repeat(5200)));
-    write(&root.join("memory/bank/world.md"), "# World\n- ⏳ OPEN (due: 2026-11-10) Duplicate bank open item\n");
+    write(
+        &root.join("MEMORY.md"),
+        &format!(
+            "# Memory\n- Updated 2026-11-01\n- ⏳ OPEN (due: 2026-12-01) Root task\n{}\n",
+            "x".repeat(6200)
+        ),
+    );
+    write(
+        &root.join("AGENTS.md"),
+        &format!("# Agents\n{}\n", "y".repeat(5200)),
+    );
+    write(
+        &root.join("memory/bank/world.md"),
+        "# World\n- ⏳ OPEN (due: 2026-11-10) Duplicate bank open item\n",
+    );
     for day in ["2026-11-20", "2026-11-25", "2026-12-01"] {
-        write(&root.join(format!("memory/{day}.md")), &format!("# {day}\n- Daily note.\n"));
+        write(
+            &root.join(format!("memory/{day}.md")),
+            &format!("# {day}\n- Daily note.\n"),
+        );
     }
     let cfg = cfg_for(&root, tmp.path(), |_| {});
     let today = d(2026, 12, 8);
 
-    let def = lint::collect_lint(&LintOptions { cfg: Some(&cfg), today: Some(today), ..Default::default() }).unwrap();
+    let def = lint::collect_lint(&LintOptions {
+        cfg: Some(&cfg),
+        today: Some(today),
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(def.candidates.len(), 1);
     assert_eq!(def.candidates[0].path, "MEMORY.md");
 
-    write(&root.join("memory/archive/old.md"), "# Old\n- ⏳ OPEN (due: 2026-11-01) Archived item\n");
-    let cfg_excl = cfg_for(&root, tmp.path(), |o| o.lint_excluded_dirs = Some(vec!["bank".into(), "archive".into()]));
-    let paths = |data: &LintData| -> std::collections::BTreeSet<String> { data.candidates.iter().map(|c| c.path.clone()).collect() };
-    let excl_def = lint::collect_lint(&LintOptions { cfg: Some(&cfg_excl), today: Some(today), ..Default::default() }).unwrap();
+    write(
+        &root.join("memory/archive/old.md"),
+        "# Old\n- ⏳ OPEN (due: 2026-11-01) Archived item\n",
+    );
+    let cfg_excl = cfg_for(&root, tmp.path(), |o| {
+        o.lint_excluded_dirs = Some(vec!["bank".into(), "archive".into()])
+    });
+    let paths = |data: &LintData| -> std::collections::BTreeSet<String> {
+        data.candidates.iter().map(|c| c.path.clone()).collect()
+    };
+    let excl_def = lint::collect_lint(&LintOptions {
+        cfg: Some(&cfg_excl),
+        today: Some(today),
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(paths(&excl_def), ["MEMORY.md".to_string()].into());
-    let inc = lint::collect_lint(&LintOptions { cfg: Some(&cfg_excl), today: Some(today), include_bank: true, ..Default::default() }).unwrap();
-    assert_eq!(paths(&inc), ["MEMORY.md".to_string(), "memory/bank/world.md".to_string()].into());
+    let inc = lint::collect_lint(&LintOptions {
+        cfg: Some(&cfg_excl),
+        today: Some(today),
+        include_bank: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        paths(&inc),
+        ["MEMORY.md".to_string(), "memory/bank/world.md".to_string()].into()
+    );
 
     let health = def.health.as_ref().unwrap();
     let by_path = |p: &str| health.context_files.iter().find(|r| r.path == p).unwrap();
@@ -395,45 +647,81 @@ fn bank_exclusion_and_muse_health_diagnostics() {
     assert!(health.consolidation.lagging);
     assert_eq!(health.consolidation.daily_since_curated, 3);
     assert_eq!(health.consolidation.lag_days, 37);
-    assert!(health.warnings.iter().any(|w| w.contains("context-budget: MEMORY.md")));
-    assert!(health.warnings.iter().any(|w| w.contains("consolidation-lag:")));
+    assert!(
+        health
+            .warnings
+            .iter()
+            .any(|w| w.contains("context-budget: MEMORY.md"))
+    );
+    assert!(
+        health
+            .warnings
+            .iter()
+            .any(|w| w.contains("consolidation-lag:"))
+    );
 
     assert!(lint::render_lint_report(&def, false, false).contains("## Health Warnings"));
-    let full: Value = serde_json::from_str(&lint::render_lint_json(&def, false, false).unwrap()).unwrap();
+    let full: Value =
+        serde_json::from_str(&lint::render_lint_json(&def, false, false).unwrap()).unwrap();
     assert!(full.get("health").is_some());
     assert_eq!(full["health"]["consolidation"]["lag_days"], 37);
     assert!(full["health"]["context_files"][0]["ratio"].is_f64());
-    let act: Value = serde_json::from_str(&lint::render_lint_json(&def, true, false).unwrap()).unwrap();
+    let act: Value =
+        serde_json::from_str(&lint::render_lint_json(&def, true, false).unwrap()).unwrap();
     assert!(act.get("health").is_none());
 
     // Exact integer 85% threshold and a missing curated baseline.
     let root2 = tmp.path().join("vault_no_base");
     write(&root2.join("AGENTS.md"), "12345");
     for day in ["2026-12-01", "2026-12-02", "2026-12-03"] {
-        write(&root2.join(format!("memory/{day}.md")), &format!("# {day}\n- note\n"));
+        write(
+            &root2.join(format!("memory/{day}.md")),
+            &format!("# {day}\n- note\n"),
+        );
     }
     let cfg2 = cfg_for(&root2, tmp.path(), |o| o.context_budget_chars = Some(6));
     let h2 = lint::collect_health(&cfg2, Some(d(2026, 12, 10)), None).unwrap();
     assert_eq!(h2.context_files[0].status, "ok");
     assert_eq!(h2.consolidation.status, "no_curated_baseline");
-    assert!(h2.warnings.iter().any(|w| w.contains("no MEMORY.md/bank baseline")));
+    assert!(
+        h2.warnings
+            .iter()
+            .any(|w| w.contains("no MEMORY.md/bank baseline"))
+    );
 
     // Frontmatter `updated` beats older `date`; a custom memory_dir bank counts as curated.
     let root3 = tmp.path().join("vault_updated");
-    write(&root3.join("MEMORY.md"), "---\ndate: 2026-01-01\nupdated: 2026-12-16\n---\n# Long-Term\nConsolidated.\n");
-    write(&root3.join("notes/bank/world.md"), "# World\nStable fact.\n");
+    write(
+        &root3.join("MEMORY.md"),
+        "---\ndate: 2026-01-01\nupdated: 2026-12-16\n---\n# Long-Term\nConsolidated.\n",
+    );
+    write(
+        &root3.join("notes/bank/world.md"),
+        "# World\nStable fact.\n",
+    );
     for day in ["2026-12-10", "2026-12-12", "2026-12-15"] {
-        write(&root3.join(format!("notes/{day}.md")), &format!("# {day}\n- Log\n"));
+        write(
+            &root3.join(format!("notes/{day}.md")),
+            &format!("# {day}\n- Log\n"),
+        );
     }
-    let cfg3 = cfg_for(&root3, tmp.path(), |o| o.memory_dir = Some(root3.join("notes").to_string_lossy().into_owned()));
+    let cfg3 = cfg_for(&root3, tmp.path(), |o| {
+        o.memory_dir = Some(root3.join("notes").to_string_lossy().into_owned())
+    });
     let h3 = lint::collect_health(&cfg3, Some(d(2026, 12, 16)), None).unwrap();
     assert_eq!(h3.consolidation.curated_files, 2);
-    assert_eq!(h3.consolidation.latest_curated_date.as_deref(), Some("2026-12-16"));
+    assert_eq!(
+        h3.consolidation.latest_curated_date.as_deref(),
+        Some("2026-12-16")
+    );
     assert_eq!(h3.consolidation.status, "ok");
     assert!(!h3.consolidation.lagging);
 }
 
 #[test]
 fn collect_lint_requires_cfg_or_files() {
-    assert!(matches!(lint::collect_lint(&LintOptions::default()), Err(Error::Invalid(_))));
+    assert!(matches!(
+        lint::collect_lint(&LintOptions::default()),
+        Err(Error::Invalid(_))
+    ));
 }

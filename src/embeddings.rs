@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokenizers::{EncodeOptions, Override, PaddingParams, TruncationParams};
 
 use crate::config::{AppConfig, ModelSpec};
@@ -30,7 +30,11 @@ pub fn normalize_vector(v: &[f32]) -> Vec<f32> {
         return vec![0.0; v.len()];
     }
     let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm > 0.0 && norm.is_finite() { v.iter().map(|x| x / norm).collect() } else { vec![0.0; v.len()] }
+    if norm > 0.0 && norm.is_finite() {
+        v.iter().map(|x| x / norm).collect()
+    } else {
+        vec![0.0; v.len()]
+    }
 }
 
 /// `(model_dir, onnx_path, tokenizer_path)` under `cfg.model_cache/<spec.cache_dir()>`.
@@ -41,7 +45,12 @@ pub fn model_cache_paths(spec: &ModelSpec, cfg: &AppConfig) -> (PathBuf, PathBuf
 /// `model_cache_paths` for an explicit cache root.
 pub fn model_cache_paths_in(spec: &ModelSpec, cache_root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let mdir = cache_root.join(spec.cache_dir());
-    let base = |f: &str| Path::new(f).file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let base = |f: &str| {
+        Path::new(f)
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_default()
+    };
     let onnx = mdir.join(base(&spec.onnx_file));
     let tok = mdir.join(base(&spec.tokenizer_file));
     (mdir, onnx, tok)
@@ -52,11 +61,16 @@ fn nonempty_file(p: &Path) -> bool {
 }
 
 fn hf_endpoint() -> String {
-    std::env::var("HF_ENDPOINT").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "https://huggingface.co".into())
+    std::env::var("HF_ENDPOINT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "https://huggingface.co".into())
 }
 
 fn download_to(url: &str, dst: &Path) -> Result<()> {
-    let resp = ureq::get(url).call().map_err(|e| Error::other(format!("Download failed: {url}: {e}")))?;
+    let resp = ureq::get(url)
+        .call()
+        .map_err(|e| Error::other(format!("Download failed: {url}: {e}")))?;
     let mut reader = resp.into_body().into_reader();
     let mut f = std::fs::File::create(dst)?;
     std::io::copy(&mut reader, &mut f)?;
@@ -77,24 +91,44 @@ pub fn ensure_model_files_in(spec: &ModelSpec, cache_root: &Path) -> Result<(Pat
     if nonempty_file(&onnx_path) && nonempty_file(&tok_path) {
         return Ok((onnx_path, tok_path));
     }
-    let size_hint = if spec.approx_size_mb > 0 { format!(" (~{} MiB)", spec.approx_size_mb) } else { String::new() };
-    eprintln!("Downloading ONNX model {} ({}){size_hint} to {} ...", spec.key, spec.repo_id, mdir.display());
+    let size_hint = if spec.approx_size_mb > 0 {
+        format!(" (~{} MiB)", spec.approx_size_mb)
+    } else {
+        String::new()
+    };
+    eprintln!(
+        "Downloading ONNX model {} ({}){size_hint} to {} ...",
+        spec.key,
+        spec.repo_id,
+        mdir.display()
+    );
     std::fs::create_dir_all(&mdir)?;
     let endpoint = hf_endpoint();
-    for (remote, dst) in [(&spec.onnx_file, &onnx_path), (&spec.tokenizer_file, &tok_path)] {
+    for (remote, dst) in [
+        (&spec.onnx_file, &onnx_path),
+        (&spec.tokenizer_file, &tok_path),
+    ] {
         if nonempty_file(dst) {
             continue;
         }
         // TempDir removes the staging directory on every exit path.
         let staging = tempfile::Builder::new().prefix(".dl-").tempdir_in(&mdir)?;
         let dl = staging.path().join(dst.file_name().unwrap_or_default());
-        let url = format!("{}/{}/resolve/main/{}", endpoint.trim_end_matches('/'), spec.repo_id, remote);
+        let url = format!(
+            "{}/{}/resolve/main/{}",
+            endpoint.trim_end_matches('/'),
+            spec.repo_id,
+            remote
+        );
         download_to(&url, &dl)?;
         if !nonempty_file(&dl) {
-            return Err(Error::other(format!("Downloaded model file is empty: {remote}")));
+            return Err(Error::other(format!(
+                "Downloaded model file is empty: {remote}"
+            )));
         }
         if dst.file_name().is_some_and(|n| n == "tokenizer.json") {
-            tokenizers::from_file(&dl).map_err(|e| Error::other(format!("Invalid tokenizer file {remote}: {e}")))?;
+            tokenizers::from_file(&dl)
+                .map_err(|e| Error::other(format!("Invalid tokenizer file {remote}: {e}")))?;
         }
         std::fs::rename(&dl, dst)?;
     }
@@ -102,9 +136,16 @@ pub fn ensure_model_files_in(spec: &ModelSpec, cache_root: &Path) -> Result<(Pat
 }
 
 fn walk_cache(root: &Path, dir: &Path, residue: &mut Vec<String>, total: &mut u64) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let is_residue = |n: &str| n.starts_with(".dl-") || n.ends_with(".incomplete") || n.ends_with(".tmp");
-    let rel = |p: &Path| p.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let is_residue =
+        |n: &str| n.starts_with(".dl-") || n.ends_with(".incomplete") || n.ends_with(".tmp");
+    let rel = |p: &Path| {
+        p.strip_prefix(root)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default()
+    };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let p = e.path();
@@ -139,7 +180,12 @@ pub fn inspect_model_cache_in(spec: &ModelSpec, root: &Path) -> Value {
     let missing: Vec<String> = [&onnx_path, &tok_path]
         .iter()
         .filter(|p| !nonempty_file(p))
-        .map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        .map(|p| {
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
     let (mut residue, mut total) = (Vec::new(), 0u64);
     if root.is_dir() {
@@ -176,7 +222,11 @@ pub fn encode_batched(
         let batch: Vec<String> = idxs.iter().map(|&i| texts[i].clone()).collect();
         let vecs = run(&batch)?;
         if vecs.len() != idxs.len() {
-            return Err(Error::other(format!("Embedder returned {} vectors for {} texts", vecs.len(), idxs.len())));
+            return Err(Error::other(format!(
+                "Embedder returned {} vectors for {} texts",
+                vecs.len(),
+                idxs.len()
+            )));
         }
         for (&pos, v) in idxs.iter().zip(vecs) {
             results[pos] = Some(v);
@@ -187,7 +237,13 @@ pub fn encode_batched(
 
 /// Pool a model output (`[b, n, d]` token states or `[b, d]` sentence vectors), truncate to `dim`, L2-normalise rows.
 /// `mask` is the `[b, n]` attention mask used for mean pooling.
-pub fn pool_output(shape: &[i64], data: &[f32], mask: &[i64], pooling: &str, dim: usize) -> Result<Vec<Vec<f32>>> {
+pub fn pool_output(
+    shape: &[i64],
+    data: &[f32],
+    mask: &[i64],
+    pooling: &str,
+    dim: usize,
+) -> Result<Vec<Vec<f32>>> {
     let rows: Vec<Vec<f32>> = match shape {
         [b, n, d] => {
             let (b, n, d) = (*b as usize, *n as usize, *d as usize);
@@ -215,14 +271,22 @@ pub fn pool_output(shape: &[i64], data: &[f32], mask: &[i64], pooling: &str, dim
             let (b, d) = (*b as usize, *d as usize);
             (0..b).map(|i| data[i * d..(i + 1) * d].to_vec()).collect()
         }
-        _ => return Err(Error::other(format!("Unexpected ONNX output shape: {shape:?}"))),
+        _ => {
+            return Err(Error::other(format!(
+                "Unexpected ONNX output shape: {shape:?}"
+            )));
+        }
     };
     Ok(rows
         .into_iter()
         .map(|mut r| {
             r.truncate(dim);
             let norm = r.iter().map(|x| x * x).sum::<f32>().sqrt();
-            if norm > 0.0 && norm.is_finite() { r.iter().map(|x| x / norm).collect() } else { vec![0.0; r.len()] }
+            if norm > 0.0 && norm.is_finite() {
+                r.iter().map(|x| x / norm).collect()
+            } else {
+                vec![0.0; r.len()]
+            }
         })
         .collect())
 }
@@ -240,9 +304,13 @@ struct LocalEmbedder {
 }
 
 fn ort_env() -> Result<&'static ort::environment::Environment> {
-    static ENV: OnceLock<std::result::Result<ort::environment::Environment, String>> = OnceLock::new();
+    static ENV: OnceLock<std::result::Result<ort::environment::Environment, String>> =
+        OnceLock::new();
     ENV.get_or_init(|| {
-        let env = ort::init().with_name("mboost").build().map_err(|e| e.to_string())?;
+        let env = ort::init()
+            .with_name("mboost")
+            .build()
+            .map_err(|e| e.to_string())?;
         env.set_log_level(ort::logging::LogLevel::Error);
         Ok(env)
     })
@@ -263,8 +331,14 @@ impl LocalEmbedder {
             .map_err(Error::other)?
             .commit_from_file(onnx)
             .map_err(Error::other)?;
-        let input_names = session.inputs().iter().map(|i| i.name().to_string()).collect();
-        let tokenizer = tokenizers::from_file(tok).map_err(|e| Error::other(format!("Failed to load tokenizer {}: {e}", tok.display())))?;
+        let input_names = session
+            .inputs()
+            .iter()
+            .map(|i| i.name().to_string())
+            .collect();
+        let tokenizer = tokenizers::from_file(tok).map_err(|e| {
+            Error::other(format!("Failed to load tokenizer {}: {e}", tok.display()))
+        })?;
         let (pad_id, pad_token) = match tokenizer.token_to_id("<pad>") {
             Some(id) => (id, "<pad>"),
             None => (tokenizer.token_to_id("[PAD]").unwrap_or(0), "[PAD]"),
@@ -279,19 +353,39 @@ impl LocalEmbedder {
             trunc.max_length = ml;
             opts.truncation = Override::With(trunc);
         }
-        Ok(LocalEmbedder { spec: spec.clone(), input_names, inner: Mutex::new(Inner { session, tokenizer, opts }) })
+        Ok(LocalEmbedder {
+            spec: spec.clone(),
+            input_names,
+            inner: Mutex::new(Inner {
+                session,
+                tokenizer,
+                opts,
+            }),
+        })
     }
 
     fn run_batch(&self, batch: &[String]) -> Result<Vec<Vec<f32>>> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let Inner { session, tokenizer, opts } = &mut *inner;
-        let encs = tokenizer.encode(batch.to_vec(), opts).wait().map_err(Error::other)?;
+        let Inner {
+            session,
+            tokenizer,
+            opts,
+        } = &mut *inner;
+        let encs = tokenizer
+            .encode(batch.to_vec(), opts)
+            .wait()
+            .map_err(Error::other)?;
         let b = encs.len();
         let n = encs.first().map(|e| e.ids().len()).unwrap_or(0);
         if encs.iter().any(|e| e.ids().len() != n) {
-            return Err(Error::other("Tokenizer returned ragged batch (padding not applied)"));
+            return Err(Error::other(
+                "Tokenizer returned ragged batch (padding not applied)",
+            ));
         }
-        let ids: Vec<i64> = encs.iter().flat_map(|e| e.ids().iter().map(|&x| x as i64)).collect();
+        let ids: Vec<i64> = encs
+            .iter()
+            .flat_map(|e| e.ids().iter().map(|&x| x as i64))
+            .collect();
         let mask: Vec<i64> = encs
             .iter()
             .flat_map(|e| match e.attention_mask() {
@@ -300,16 +394,35 @@ impl LocalEmbedder {
             })
             .collect();
         let shape = [b as i64, n as i64];
-        let mut inputs: Vec<(std::borrow::Cow<'_, str>, ort::session::SessionInputValue<'_>)> =
-            vec![("input_ids".into(), Tensor::from_array((shape, ids)).map_err(Error::other)?.into())];
+        let mut inputs: Vec<(
+            std::borrow::Cow<'_, str>,
+            ort::session::SessionInputValue<'_>,
+        )> = vec![(
+            "input_ids".into(),
+            Tensor::from_array((shape, ids))
+                .map_err(Error::other)?
+                .into(),
+        )];
         if self.input_names.iter().any(|x| x == "attention_mask") {
-            inputs.push(("attention_mask".into(), Tensor::from_array((shape, mask.clone())).map_err(Error::other)?.into()));
+            inputs.push((
+                "attention_mask".into(),
+                Tensor::from_array((shape, mask.clone()))
+                    .map_err(Error::other)?
+                    .into(),
+            ));
         }
         if self.input_names.iter().any(|x| x == "token_type_ids") {
-            inputs.push(("token_type_ids".into(), Tensor::from_array((shape, vec![0i64; b * n])).map_err(Error::other)?.into()));
+            inputs.push((
+                "token_type_ids".into(),
+                Tensor::from_array((shape, vec![0i64; b * n]))
+                    .map_err(Error::other)?
+                    .into(),
+            ));
         }
         let outputs = session.run(inputs).map_err(Error::other)?;
-        let (oshape, data) = outputs[0].try_extract_tensor::<f32>().map_err(Error::other)?;
+        let (oshape, data) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(Error::other)?;
         let dims: Vec<i64> = oshape.iter().copied().collect();
         pool_output(&dims, data, &mask, &self.spec.pooling, self.spec.dim)
     }
@@ -328,7 +441,10 @@ pub fn check_pooling(spec: &ModelSpec) -> Result<()> {
     if spec.pooling == "mean" || spec.pooling == "cls" {
         Ok(())
     } else {
-        Err(Error::invalid(format!("Unsupported pooling mode: '{}' (expected 'mean' or 'cls')", spec.pooling)))
+        Err(Error::invalid(format!(
+            "Unsupported pooling mode: '{}' (expected 'mean' or 'cls')",
+            spec.pooling
+        )))
     }
 }
 
@@ -337,7 +453,14 @@ type CacheKey = (String, String, String, usize, PathBuf, usize);
 fn get_embedder(spec: &ModelSpec, cache_root: &Path, threads: usize) -> Result<Arc<LocalEmbedder>> {
     static CACHE: OnceLock<Mutex<HashMap<CacheKey, Arc<LocalEmbedder>>>> = OnceLock::new();
     let (model_dir, _, _) = model_cache_paths_in(spec, cache_root);
-    let key = (spec.key.clone(), spec.onnx_file.clone(), spec.pooling.clone(), spec.dim, model_dir, threads);
+    let key = (
+        spec.key.clone(),
+        spec.onnx_file.clone(),
+        spec.pooling.clone(),
+        spec.dim,
+        model_dir,
+        threads,
+    );
     let cache = CACHE.get_or_init(Default::default);
     let mut map = cache.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(e) = map.get(&key) {
@@ -364,7 +487,8 @@ pub fn embed_texts(texts: &[String], role: Role, cfg: &AppConfig) -> Result<Vec<
         return Ok(vec![]);
     }
     let spec = cfg.model_spec()?;
-    get_embedder(&spec, &cfg.model_cache, cfg.local_threads)?.encode(texts, role_prefix(&spec, role))
+    get_embedder(&spec, &cfg.model_cache, cfg.local_threads)?
+        .encode(texts, role_prefix(&spec, role))
 }
 
 /// Encode already-prefixed texts without adding a role prefix (useful when batching mixed roles or parity testing).

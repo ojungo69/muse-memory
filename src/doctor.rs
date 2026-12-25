@@ -108,7 +108,15 @@ struct Collector {
 }
 
 impl Collector {
-    fn add(&mut self, category: &str, severity: &str, path: &str, line: Option<usize>, message: String, fix_hint: &str) {
+    fn add(
+        &mut self,
+        category: &str,
+        severity: &str,
+        path: &str,
+        line: Option<usize>,
+        message: String,
+        fix_hint: &str,
+    ) {
         let key = format!("{category}\0{path}\0{}\0{message}", line.unwrap_or(0));
         let digest = Sha256::digest(key.as_bytes());
         let hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
@@ -131,27 +139,44 @@ fn rx(p: &str) -> Regex {
 static LIST_ITEM_RE: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s{0,3}(?:[-*+]|\d{1,3}[.)])\s+"));
 static HTML_COMMENT_RE: LazyLock<Regex> = LazyLock::new(|| rx(r"(?s)<!--.*?-->"));
 static TEMP_RE: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r"(?i)\b(?:until\s+further\s+notice|from\s+now\s+on|from\s+here\s+on(?:\s+out)?|indefinitely)\b|今後は|これからは|ずっと")
+    rx(
+        r"(?i)\b(?:until\s+further\s+notice|from\s+now\s+on|from\s+here\s+on(?:\s+out)?|indefinitely)\b|今後は|これからは|ずっと",
+    )
 });
 static APPROVAL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r"(?i)\b(?:always|automatically|auto)[\s-]+approve\b|\bapprove\s+(?:all|everything|any)\b|\bwithout\s+(?:asking|confirmation|approval|permission)\b|\bnever\s+ask\s+(?:for\s+)?(?:confirmation|permission|approval)\b|\bskip\s+(?:the\s+)?(?:confirmation|approval|permission)|常に承認|常時承認|自動承認|無条件(?:で)?承認|確認(?:なし|不要|せず)|承認不要|許可(?:なし|不要)")
+    rx(
+        r"(?i)\b(?:always|automatically|auto)[\s-]+approve\b|\bapprove\s+(?:all|everything|any)\b|\bwithout\s+(?:asking|confirmation|approval|permission)\b|\bnever\s+ask\s+(?:for\s+)?(?:confirmation|permission|approval)\b|\bskip\s+(?:the\s+)?(?:confirmation|approval|permission)|常に承認|常時承認|自動承認|無条件(?:で)?承認|確認(?:なし|不要|せず)|承認不要|許可(?:なし|不要)",
+    )
 });
 static REFUSAL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r"(?i)\b(?:always|never)\s+(?:refuse|decline|reject|deny)\b|\b(?:refuse|decline|reject|deny)\s+(?:all|any|every)\b|\bnever\s+\w+(?:\s+\w+){0,6}\s+again\b|\bnever\s+ever\b|二度と[^。\n]{0,30}(?:ない|ません)|(?:常に|必ず|絶対に)(?:断|拒否|拒絶)|(?:すべて|全て|一切)(?:断る|拒否|断ります)")
+    rx(
+        r"(?i)\b(?:always|never)\s+(?:refuse|decline|reject|deny)\b|\b(?:refuse|decline|reject|deny)\s+(?:all|any|every)\b|\bnever\s+\w+(?:\s+\w+){0,6}\s+again\b|\bnever\s+ever\b|二度と[^。\n]{0,30}(?:ない|ません)|(?:常に|必ず|絶対に)(?:断|拒否|拒絶)|(?:すべて|全て|一切)(?:断る|拒否|断ります)",
+    )
 });
 static MD_LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| rx(r#"!?\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)"#));
-static WIKI_LINK_RE: LazyLock<Regex> = LazyLock::new(|| rx(r"\[\[([^\]\n|#]+)(?:#[^\]\n|]*)?(?:\|[^\]\n]*)?\]\]"));
-static CITATION_RE: LazyLock<Regex> = LazyLock::new(|| rx(r"`([^`\s]+?\.md)(?:#L|:)([0-9]+)(?:-L?([0-9]+))?`"));
+static WIKI_LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| rx(r"\[\[([^\]\n|#]+)(?:#[^\]\n|]*)?(?:\|[^\]\n]*)?\]\]"));
+static CITATION_RE: LazyLock<Regex> =
+    LazyLock::new(|| rx(r"`([^`\s]+?\.md)(?:#L|:)([0-9]+)(?:-L?([0-9]+))?`"));
 static SCHEME_RE: LazyLock<Regex> = LazyLock::new(|| rx(r"^[A-Za-z][A-Za-z0-9+.\-]*:"));
 static LINE_ANCHOR_RE: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)^L([0-9]+)(?:-L?([0-9]+))?$"));
 
 fn is_standing_doc(doc: &Doc, cfg: &AppConfig) -> (bool, bool) {
     let real_doc = config::resolve_lenient(&doc.path);
-    let is_mem = cfg.memory_file.as_ref().is_some_and(|mf| config::resolve_lenient(mf) == real_doc);
+    let is_mem = cfg
+        .memory_file
+        .as_ref()
+        .is_some_and(|mf| config::resolve_lenient(mf) == real_doc);
     let name = doc.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let in_root = doc.path.parent().is_some_and(|p| config::resolve_lenient(p) == config::resolve_lenient(&cfg.root));
-    (is_mem || (in_root && config::STANDING_CONTEXT_FILES.contains(&name)), is_mem)
+    let in_root = doc
+        .path
+        .parent()
+        .is_some_and(|p| config::resolve_lenient(p) == config::resolve_lenient(&cfg.root));
+    (
+        is_mem || (in_root && config::STANDING_CONTEXT_FILES.contains(&name)),
+        is_mem,
+    )
 }
 
 fn snippet(line: &str) -> String {
@@ -163,7 +188,12 @@ fn snippet(line: &str) -> String {
     out
 }
 
-fn load_doc(path: &Path, cfg: &AppConfig, mem_file_rel: Option<&str>, mem_dir_rel: Option<&str>) -> Option<Doc> {
+fn load_doc(
+    path: &Path,
+    cfg: &AppConfig,
+    mem_file_rel: Option<&str>,
+    mem_dir_rel: Option<&str>,
+) -> Option<Doc> {
     let lines = chunking::read_note_lines(path).ok()?;
     let fm_end = chunking::frontmatter_end_line(&lines);
     let mut in_code = vec![false; lines.len()];
@@ -186,7 +216,14 @@ fn load_doc(path: &Path, cfg: &AppConfig, mem_file_rel: Option<&str>, mem_dir_re
     }
     let rel = chunking::rel_display(path, Some(&cfg.root));
     let tier = chunking::classify_tier(&rel, mem_file_rel, mem_dir_rel).to_string();
-    Some(Doc { path: path.to_path_buf(), rel, lines, fm_end, in_code, tier })
+    Some(Doc {
+        path: path.to_path_buf(),
+        rel,
+        lines,
+        fm_end,
+        in_code,
+        tier,
+    })
 }
 
 /// Entries (list items / paragraphs) outside code and frontmatter: `(start_line, joined_text)`.
@@ -231,7 +268,11 @@ fn split_entries(doc: &Doc) -> Vec<(usize, String)> {
 }
 
 fn file_date(doc: &Doc) -> Option<NaiveDate> {
-    let fm = if doc.fm_end > 0 { chunking::extract_frontmatter_date(&doc.lines[..doc.fm_end], true) } else { None };
+    let fm = if doc.fm_end > 0 {
+        chunking::extract_frontmatter_date(&doc.lines[..doc.fm_end], true)
+    } else {
+        None
+    };
     fm.and_then(|s| ack::parse_iso_date(&s))
         .or_else(|| chunking::extract_path_date(&doc.path).and_then(|s| ack::parse_iso_date(&s)))
         .or_else(|| {
@@ -240,18 +281,42 @@ fn file_date(doc: &Doc) -> Option<NaiveDate> {
         })
 }
 
-fn check_context(cfg: &AppConfig, docs: &[Doc], files: &[PathBuf], opts: &DoctorOptions, today: NaiveDate, c: &mut Collector) -> Result<()> {
+fn check_context(
+    cfg: &AppConfig,
+    docs: &[Doc],
+    files: &[PathBuf],
+    opts: &DoctorOptions,
+    today: NaiveDate,
+    c: &mut Collector,
+) -> Result<()> {
     let health = lint::collect_health(cfg, Some(today), Some(files))?;
     for row in &health.context_files {
         let (sev, what) = match row.status.as_str() {
-            "over_budget" => ("error", format!("exceeds the {}-char context budget ({} chars); Muse may truncate the middle", row.budget_chars, row.chars)),
-            "warn" => ("warn", format!("uses {:.0}% of the {}-char context budget ({} chars)", row.ratio * 100.0, row.budget_chars, row.chars)),
+            "over_budget" => (
+                "error",
+                format!(
+                    "exceeds the {}-char context budget ({} chars); Muse may truncate the middle",
+                    row.budget_chars, row.chars
+                ),
+            ),
+            "warn" => (
+                "warn",
+                format!(
+                    "uses {:.0}% of the {}-char context budget ({} chars)",
+                    row.ratio * 100.0,
+                    row.budget_chars,
+                    row.chars
+                ),
+            ),
             _ => continue,
         };
         c.add("context_budget", sev, &row.path, None, format!("{} {what}", row.path), "Move old or detailed entries into bank/ or daily notes and keep only durable facts in this file.");
     }
     let cons = &health.consolidation;
-    let anchor = cfg.memory_file.as_ref().map_or_else(|| "MEMORY.md".to_string(), |m| chunking::rel_display(m, Some(&cfg.root)));
+    let anchor = cfg.memory_file.as_ref().map_or_else(
+        || "MEMORY.md".to_string(),
+        |m| chunking::rel_display(m, Some(&cfg.root)),
+    );
     match cons.status.as_str() {
         "lagging" => c.add(
             "consolidation_lag",
@@ -271,7 +336,10 @@ fn check_context(cfg: &AppConfig, docs: &[Doc], files: &[PathBuf], opts: &Doctor
             "info",
             &anchor,
             None,
-            format!("{} daily log(s) but no MEMORY.md/bank baseline date", cons.daily_files),
+            format!(
+                "{} daily log(s) but no MEMORY.md/bank baseline date",
+                cons.daily_files
+            ),
             "Create or update MEMORY.md with the durable facts from the daily logs.",
         ),
         _ => {}
@@ -290,13 +358,29 @@ fn check_context(cfg: &AppConfig, docs: &[Doc], files: &[PathBuf], opts: &Doctor
                     "warn",
                     &doc.rel,
                     Some(line),
-                    format!("entry is {n} chars (limit {}): \"{}\"", opts.max_entry_chars, snippet(&text)),
+                    format!(
+                        "entry is {n} chars (limit {}): \"{}\"",
+                        opts.max_entry_chars,
+                        snippet(&text)
+                    ),
                     "Split into short facts or move the detail to a bank/ note and link to it.",
                 );
             }
         }
         if is_memory_md {
-            let masked: String = doc.lines.iter().enumerate().map(|(i, l)| if doc.in_code[i] || i < doc.fm_end { "" } else { l.as_str() }).collect::<Vec<_>>().join("\n");
+            let masked: String = doc
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    if doc.in_code[i] || i < doc.fm_end {
+                        ""
+                    } else {
+                        l.as_str()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
             let comments: Vec<_> = HTML_COMMENT_RE.find_iter(&masked).collect();
             if let Some(first) = comments.first() {
                 let total: usize = comments.iter().map(|m| m.as_str().chars().count()).sum();
@@ -306,7 +390,10 @@ fn check_context(cfg: &AppConfig, docs: &[Doc], files: &[PathBuf], opts: &Doctor
                     "info",
                     &doc.rel,
                     Some(line),
-                    format!("{} leftover HTML comment(s) ({total} chars) take up context budget", comments.len()),
+                    format!(
+                        "{} leftover HTML comment(s) ({total} chars) take up context budget",
+                        comments.len()
+                    ),
                     "Delete template or scaffolding comments from MEMORY.md.",
                 );
             }
@@ -315,7 +402,11 @@ fn check_context(cfg: &AppConfig, docs: &[Doc], files: &[PathBuf], opts: &Doctor
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| *i >= doc.fm_end && !doc.in_code[*i])
-                .filter_map(|(i, l)| chunking::match_heading(l).filter(|(_, t)| chunking::extract_heading_date(t).is_some()).map(|_| i + 1))
+                .filter_map(|(i, l)| {
+                    chunking::match_heading(l)
+                        .filter(|(_, t)| chunking::extract_heading_date(t).is_some())
+                        .map(|_| i + 1)
+                })
                 .collect();
             if dated.len() >= 2 {
                 c.add(
@@ -323,7 +414,10 @@ fn check_context(cfg: &AppConfig, docs: &[Doc], files: &[PathBuf], opts: &Doctor
                     "warn",
                     &doc.rel,
                     Some(dated[0]),
-                    format!("{} daily-dated headings were pasted into MEMORY.md", dated.len()),
+                    format!(
+                        "{} daily-dated headings were pasted into MEMORY.md",
+                        dated.len()
+                    ),
                     "Summarise the durable facts instead of copying daily logs into MEMORY.md.",
                 );
             }
@@ -398,7 +492,11 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && b[i + 1].is_ascii_hexdigit()
+            && b[i + 2].is_ascii_hexdigit()
+        {
             out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap_or(b'%'));
             i += 3;
         } else {
@@ -423,27 +521,43 @@ impl LinkCtx<'_> {
 
     fn total_lines(&mut self, p: &Path) -> usize {
         let key = config::resolve_lenient(p);
-        *self.line_counts.entry(key).or_insert_with(|| chunking::read_note_lines(p).map(|l| l.len()).unwrap_or(0))
+        *self
+            .line_counts
+            .entry(key)
+            .or_insert_with(|| chunking::read_note_lines(p).map(|l| l.len()).unwrap_or(0))
     }
 
     /// `Some(message)` when the line anchor is invalid or beyond EOF.
     fn check_range(&mut self, file: &Path, start: usize, end: usize) -> Option<String> {
-        if file.extension().is_none_or(|e| !e.eq_ignore_ascii_case("md")) {
+        if file
+            .extension()
+            .is_none_or(|e| !e.eq_ignore_ascii_case("md"))
+        {
             return None;
         }
         let total = self.total_lines(file);
         if start == 0 || end < start {
             return Some(format!("invalid line range L{start}-L{end}"));
         }
-        (start > total || end > total).then(|| format!("line range L{start}-L{end} is beyond EOF ({total} lines)"))
+        (start > total || end > total)
+            .then(|| format!("line range L{start}-L{end} is beyond EOF ({total} lines)"))
     }
 }
 
 fn check_links(docs: &[Doc], cfg: &AppConfig, c: &mut Collector) {
-    let mut ctx = LinkCtx { cfg, root_real: config::resolve_lenient(&cfg.root), line_counts: HashMap::new(), docs };
+    let mut ctx = LinkCtx {
+        cfg,
+        root_real: config::resolve_lenient(&cfg.root),
+        line_counts: HashMap::new(),
+        docs,
+    };
     let mut seen: HashSet<(String, usize, String)> = HashSet::new();
     for doc in docs {
-        let base = doc.path.parent().map(Path::to_path_buf).unwrap_or_else(|| cfg.root.clone());
+        let base = doc
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cfg.root.clone());
         for (i, line) in doc.lines.iter().enumerate() {
             if i < doc.fm_end || doc.in_code[i] {
                 continue;
@@ -451,12 +565,23 @@ fn check_links(docs: &[Doc], cfg: &AppConfig, c: &mut Collector) {
             let ln = i + 1;
             let mut report = |c: &mut Collector, target: &str, why: String| {
                 if seen.insert((doc.rel.clone(), ln, target.to_string())) {
-                    c.add("broken_links", "warn", &doc.rel, Some(ln), why, "Fix or remove the reference, or restore the missing note.");
+                    c.add(
+                        "broken_links",
+                        "warn",
+                        &doc.rel,
+                        Some(ln),
+                        why,
+                        "Fix or remove the reference, or restore the missing note.",
+                    );
                 }
             };
             for m in MD_LINK_RE.captures_iter(line) {
                 let raw = &m[1];
-                if raw.starts_with('#') || raw.starts_with('/') || SCHEME_RE.is_match(raw) || raw.contains(['{', '$']) {
+                if raw.starts_with('#')
+                    || raw.starts_with('/')
+                    || SCHEME_RE.is_match(raw)
+                    || raw.contains(['{', '$'])
+                {
                     continue;
                 }
                 let (path_part, frag) = match raw.split_once('#') {
@@ -469,7 +594,11 @@ fn check_links(docs: &[Doc], cfg: &AppConfig, c: &mut Collector) {
                 }
                 let target = base.join(percent_decode(path_part));
                 if !ctx.inside(&target) {
-                    report(c, raw, format!("link `{raw}` points outside the memory corpus"));
+                    report(
+                        c,
+                        raw,
+                        format!("link `{raw}` points outside the memory corpus"),
+                    );
                 } else if !target.exists() {
                     report(c, raw, format!("link target `{path_part}` does not exist"));
                 } else if let Some(f) = frag
@@ -488,19 +617,34 @@ fn check_links(docs: &[Doc], cfg: &AppConfig, c: &mut Collector) {
                     continue;
                 }
                 if !wiki_exists(&ctx, &base, name) {
-                    report(c, name, format!("wiki link [[{name}]] does not match any note"));
+                    report(
+                        c,
+                        name,
+                        format!("wiki link [[{name}]] does not match any note"),
+                    );
                 }
             }
             for m in CITATION_RE.captures_iter(line) {
                 let (raw_path, s) = (&m[1], m[2].parse::<usize>().unwrap_or(0));
-                let e = m.get(3).and_then(|x| x.as_str().parse::<usize>().ok()).unwrap_or(s);
+                let e = m
+                    .get(3)
+                    .and_then(|x| x.as_str().parse::<usize>().ok())
+                    .unwrap_or(s);
                 if SCHEME_RE.is_match(raw_path) {
                     continue;
                 }
-                let cands = [cfg.root.join(raw_path), base.join(raw_path), cfg.memory_dir.join(raw_path)];
+                let cands = [
+                    cfg.root.join(raw_path),
+                    base.join(raw_path),
+                    cfg.memory_dir.join(raw_path),
+                ];
                 let key = format!("{raw_path}#{s}");
                 match cands.iter().find(|p| p.is_file() && ctx.inside(p)) {
-                    None => report(c, &key, format!("citation `{raw_path}` points at a missing file")),
+                    None => report(
+                        c,
+                        &key,
+                        format!("citation `{raw_path}` points at a missing file"),
+                    ),
                     Some(p) => {
                         let p = p.clone();
                         if let Some(msg) = ctx.check_range(&p, s, e) {
@@ -515,7 +659,11 @@ fn check_links(docs: &[Doc], cfg: &AppConfig, c: &mut Collector) {
 
 fn wiki_exists(ctx: &LinkCtx, base: &Path, name: &str) -> bool {
     let decoded = percent_decode(name);
-    let dirs = [base.to_path_buf(), ctx.cfg.root.clone(), ctx.cfg.memory_dir.clone()];
+    let dirs = [
+        base.to_path_buf(),
+        ctx.cfg.root.clone(),
+        ctx.cfg.memory_dir.clone(),
+    ];
     for d in &dirs {
         for cand in [d.join(&decoded), d.join(format!("{decoded}.md"))] {
             if cand.is_file() && ctx.inside(&cand) {
@@ -523,17 +671,27 @@ fn wiki_exists(ctx: &LinkCtx, base: &Path, name: &str) -> bool {
             }
         }
     }
-    let want = decoded.trim_end_matches(".md").to_lowercase().replace('\\', "/");
+    let want = decoded
+        .trim_end_matches(".md")
+        .to_lowercase()
+        .replace('\\', "/");
     let stem = want.rsplit('/').next().unwrap_or("").to_string();
     ctx.docs.iter().any(|d| {
         let rel = d.rel.trim_end_matches(".md").to_lowercase();
-        let s = d.path.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let s = d
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
         rel.ends_with(&want) || (!want.contains('/') && s == stem)
     })
 }
 
 fn normalize(text: &str) -> String {
-    text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+    text.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn trigrams(norm: &str) -> Vec<u64> {
@@ -566,11 +724,24 @@ fn jaccard(a: &[u64], b: &[u64]) -> f64 {
         }
     }
     let union = a.len() + b.len() - inter;
-    if union == 0 { 0.0 } else { inter as f64 / union as f64 }
+    if union == 0 {
+        0.0
+    } else {
+        inter as f64 / union as f64
+    }
 }
 
-fn check_duplicates_and_dormant(docs: &[Doc], cfg: &AppConfig, opts: &DoctorOptions, today: NaiveDate, c: &mut Collector) {
-    let scoped: Vec<&Doc> = docs.iter().filter(|d| !lint::is_lint_excluded(&d.path, cfg, opts.include_bank)).collect();
+fn check_duplicates_and_dormant(
+    docs: &[Doc],
+    cfg: &AppConfig,
+    opts: &DoctorOptions,
+    today: NaiveDate,
+    c: &mut Collector,
+) {
+    let scoped: Vec<&Doc> = docs
+        .iter()
+        .filter(|d| !lint::is_lint_excluded(&d.path, cfg, opts.include_bank))
+        .collect();
 
     // Near-duplicate entries across different files.
     struct E<'a> {
@@ -583,7 +754,11 @@ fn check_duplicates_and_dormant(docs: &[Doc], cfg: &AppConfig, opts: &DoctorOpti
         for (line, text) in split_entries(d) {
             let n = normalize(&text);
             if n.chars().count() >= MIN_DUP_CHARS {
-                entries.push(E { doc: d, line, grams: trigrams(&n) });
+                entries.push(E {
+                    doc: d,
+                    line,
+                    grams: trigrams(&n),
+                });
             }
         }
     }
@@ -595,7 +770,10 @@ fn check_duplicates_and_dormant(docs: &[Doc], cfg: &AppConfig, opts: &DoctorOpti
             if a.doc.rel == b.doc.rel || reported.contains(&(b.doc.rel.clone(), b.line)) {
                 continue;
             }
-            let (lo, hi) = (a.grams.len().min(b.grams.len()) as f64, a.grams.len().max(b.grams.len()) as f64);
+            let (lo, hi) = (
+                a.grams.len().min(b.grams.len()) as f64,
+                a.grams.len().max(b.grams.len()) as f64,
+            );
             if hi == 0.0 || lo / hi < NGRAM_JACCARD_THRESHOLD {
                 continue;
             }
@@ -607,7 +785,10 @@ fn check_duplicates_and_dormant(docs: &[Doc], cfg: &AppConfig, opts: &DoctorOpti
                     "info",
                     &b.doc.rel,
                     Some(b.line),
-                    format!("near-duplicate of {}:{} (similarity {:.2})", a.doc.rel, a.line, sim),
+                    format!(
+                        "near-duplicate of {}:{} (similarity {:.2})",
+                        a.doc.rel, a.line, sim
+                    ),
                     "Keep one canonical copy and link to it from the other note.",
                 );
             }
@@ -618,26 +799,43 @@ fn check_duplicates_and_dormant(docs: &[Doc], cfg: &AppConfig, opts: &DoctorOpti
     type EntityEntry<'a> = (&'a Doc, usize, Option<NaiveDate>);
     let mut by_entity: BTreeMap<String, Vec<EntityEntry<'_>>> = BTreeMap::new();
     for d in scoped.iter().filter(|d| d.tier == "entity") {
-        let fm = if d.fm_end > 0 { chunking::extract_frontmatter_meta(&d.lines[..d.fm_end]).title } else { None };
+        let fm = if d.fm_end > 0 {
+            chunking::extract_frontmatter_meta(&d.lines[..d.fm_end]).title
+        } else {
+            None
+        };
         let (title, line) = match fm {
             Some(t) => (t, 1),
             None => {
-                let first = d.lines.iter().enumerate().skip(d.fm_end).filter(|(i, _)| !d.in_code[*i]).find_map(|(i, l)| {
-                    chunking::match_heading(l).filter(|(lv, _)| *lv <= 2).map(|(_, t)| (t.trim().to_string(), i + 1))
-                });
+                let first = d
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .skip(d.fm_end)
+                    .filter(|(i, _)| !d.in_code[*i])
+                    .find_map(|(i, l)| {
+                        chunking::match_heading(l)
+                            .filter(|(lv, _)| *lv <= 2)
+                            .map(|(_, t)| (t.trim().to_string(), i + 1))
+                    });
                 match first {
                     Some(x) => x,
                     None => continue,
                 }
             }
         };
-        by_entity.entry(normalize(&title)).or_default().push((d, line, file_date(d)));
+        by_entity
+            .entry(normalize(&title))
+            .or_default()
+            .push((d, line, file_date(d)));
     }
     for (key, group) in &by_entity {
         if group.len() < 2 || key.is_empty() {
             continue;
         }
-        let Some(newest) = group.iter().max_by_key(|(d, _, dt)| (*dt, d.rel.clone())) else { continue };
+        let Some(newest) = group.iter().max_by_key(|(d, _, dt)| (*dt, d.rel.clone())) else {
+            continue;
+        };
         for (d, line, _) in group {
             if d.rel == newest.0.rel {
                 continue;
@@ -651,7 +849,10 @@ fn check_duplicates_and_dormant(docs: &[Doc], cfg: &AppConfig, opts: &DoctorOpti
                     "entity \"{}\" is also recorded in {} (newer{}); this record may be stale",
                     snippet(key),
                     newest.0.rel,
-                    newest.2.map(|x| format!(", {}", x.format("%Y-%m-%d"))).unwrap_or_default()
+                    newest
+                        .2
+                        .map(|x| format!(", {}", x.format("%Y-%m-%d")))
+                        .unwrap_or_default()
                 ),
                 "Merge the records into the newest note and delete or redirect the old one.",
             );
@@ -668,7 +869,10 @@ fn check_duplicates_and_dormant(docs: &[Doc], cfg: &AppConfig, opts: &DoctorOpti
                     "info",
                     &d.rel,
                     None,
-                    format!("not updated for {age} days (last {})", fd.format("%Y-%m-%d")),
+                    format!(
+                        "not updated for {age} days (last {})",
+                        fd.format("%Y-%m-%d")
+                    ),
                     "Review: refresh it, merge it into a living note, or archive it.",
                 );
             }
@@ -716,15 +920,26 @@ pub fn run_doctor(cfg: &AppConfig, opts: &DoctorOptions) -> Result<DoctorReport>
     let today = opts.today.unwrap_or_else(ack::today_local);
     let mut files = chunking::target_files(cfg);
     let mut seen: HashSet<PathBuf> = files.iter().map(|p| config::resolve_lenient(p)).collect();
-    let extra = cfg.memory_file.iter().cloned().chain(config::STANDING_CONTEXT_FILES.iter().map(|n| cfg.root.join(n)));
+    let extra = cfg.memory_file.iter().cloned().chain(
+        config::STANDING_CONTEXT_FILES
+            .iter()
+            .map(|n| cfg.root.join(n)),
+    );
     for p in extra.collect::<Vec<_>>() {
         if p.is_file() && seen.insert(config::resolve_lenient(&p)) {
             files.push(p);
         }
     }
-    let mem_file_rel = cfg.memory_file.as_ref().filter(|m| m.exists()).map(|m| chunking::rel_display(m, Some(&cfg.root)));
+    let mem_file_rel = cfg
+        .memory_file
+        .as_ref()
+        .filter(|m| m.exists())
+        .map(|m| chunking::rel_display(m, Some(&cfg.root)));
     let mem_dir_rel = chunking::memory_dir_rel(cfg, None);
-    let docs: Vec<Doc> = files.iter().filter_map(|p| load_doc(p, cfg, mem_file_rel.as_deref(), mem_dir_rel.as_deref())).collect();
+    let docs: Vec<Doc> = files
+        .iter()
+        .filter_map(|p| load_doc(p, cfg, mem_file_rel.as_deref(), mem_dir_rel.as_deref()))
+        .collect();
 
     let mut c = Collector::default();
     check_context(cfg, &docs, &files, opts, today, &mut c)?;
@@ -735,7 +950,20 @@ pub fn run_doctor(cfg: &AppConfig, opts: &DoctorOptions) -> Result<DoctorReport>
 
     let mut findings = c.findings;
     findings.sort_by(|a, b| {
-        (severity_rank(&a.severity), &a.category, &a.path, a.line, &a.id).cmp(&(severity_rank(&b.severity), &b.category, &b.path, b.line, &b.id))
+        (
+            severity_rank(&a.severity),
+            &a.category,
+            &a.path,
+            a.line,
+            &a.id,
+        )
+            .cmp(&(
+                severity_rank(&b.severity),
+                &b.category,
+                &b.path,
+                b.line,
+                &b.id,
+            ))
     });
     findings.dedup_by(|a, b| a.id == b.id && a.path == b.path && a.line == b.line);
     let count = |s: &str| findings.iter().filter(|f| f.severity == s).count();
@@ -744,13 +972,20 @@ pub fn run_doctor(cfg: &AppConfig, opts: &DoctorOptions) -> Result<DoctorReport>
     for f in &findings {
         *by_category.entry(f.category.clone()).or_default() += 1;
     }
-    let penalty = error as u32 * PENALTY_ERROR + warn as u32 * PENALTY_WARN + info as u32 * PENALTY_INFO;
+    let penalty =
+        error as u32 * PENALTY_ERROR + warn as u32 * PENALTY_WARN + info as u32 * PENALTY_INFO;
     let score = 100u32.saturating_sub(penalty);
     Ok(DoctorReport {
         today: today.format("%Y-%m-%d").to_string(),
         score,
         grade: grade_for(score).into(),
-        summary: DoctorSummary { total: findings.len(), error, warn, info, by_category },
+        summary: DoctorSummary {
+            total: findings.len(),
+            error,
+            warn,
+            info,
+            by_category,
+        },
         findings,
     })
 }
@@ -767,7 +1002,10 @@ pub fn render_doctor_markdown(report: &DoctorReport) -> String {
         format!("# muse-memory doctor report ({})", report.today),
         String::new(),
         format!("- Score: {}/100 (grade {})", report.score, report.grade),
-        format!("- Findings: {} (errors: {}, warnings: {}, info: {})", s.total, s.error, s.warn, s.info),
+        format!(
+            "- Findings: {} (errors: {}, warnings: {}, info: {})",
+            s.total, s.error, s.warn, s.info
+        ),
         String::new(),
     ];
     if report.findings.is_empty() {

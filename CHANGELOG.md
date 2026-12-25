@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.0 (2026-12-25)
+
+- **Full Rust rewrite — single static binary (`mboost` + `muse-memory`)**:
+  - Replaced Python runtime/venv dependency with a single Rust binary (`edition = 2024`, `rust-version = 1.92`) statically linking ONNX Runtime (`ort 2.0.0-rc.15`), bundled SQLite with dual FTS5 (`rusqlite 0.44`), and Hugging Face `tokenizers 1.0.1` (`convert` feature enabled).
+  - Measured speedups on Apple M1 Max (`examples/corpus`, 10-run median CLI wall time vs Python v0.3.0): `search --fts-only` 50.1 → 17.7 ms (2.83×), hybrid `search` (cached) 80.7 → 12.5 ms (6.46×), `lint` 58.2 → 15.4 ms (3.78×), `get --section` 57.5 → 16.0 ms (3.59×), `status` 61.2 → 15.5 ms (3.95×). In-process / MCP p50: 0.10–1.66 ms.
+  - Preserved 100% compatibility with existing SQLite schema v5 indexes, `mboost.toml`, `lint-ack.json` v2 SHA-256 keys, CLI flags, and MCP JSON-RPC 2.0 protocol (`2025-11-25`..`2024-11-05`).
+- **New `mboost doctor` & MCP `memory_doctor`**:
+  - Read-only 6-category memory health audit (`context_budget`/`entry_bloat`, `consolidation_lag`, `rule_drift`/safety leaks, `secret_exposure`, `broken_links`, duplicates & dormant notes + `dreams/` residue) returning a 0–100 score, grade, summary, and non-destructive fix hints.
+- **Default-on secret redaction (`src/redact.rs`)**:
+  - Detects high-precision credentials (GitHub, Anthropic, OpenAI, AWS, Slack, Google API, PEM private keys, credentialed URLs, JWT, Bearer tokens). Redacts `search`, `get`, and MCP `memory_search` / `memory_get` outputs to `[REDACTED:<kind>]` by default (`--no-redact` / `redact: false` opts out); `doctor` reports masked previews only.
+- **New onboarding & benchmarking commands**:
+  - `mboost init [--fts-only]`: detects corpus, builds index, and runs initial `doctor` audit.
+  - `mboost connect [--target muse|claude|cursor|codex|all] [--apply]`: dry-run preview and safe workspace-local setup with embedded Muse templates and 1-prompt chat snippet.
+  - `mboost bench [--iterations N] [--hybrid]`: in-process latency benchmark (`p50`/`p95`/`mean`/`min`/`max`).
+- **Distribution, CI/Release, and documentation**:
+  - Added POSIX `install.sh` (SHA-256 verified, no `sudo`), multi-platform release workflow (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`), cross-platform CI (`fmt` + `clippy -D warnings` + `test`), `CONTRIBUTING.md`, GitHub issue templates, 2:1 banner (`assets/banner.png`), and refreshed EN/JA READMEs.
+- **Breaking**: Removed the Python package (`mboost/`, `memory_boost.py`, `pyproject.toml`, `tests/test_*.py`). Install via `install.sh`, GitHub Releases, or `cargo install`.
+
 ## 0.3.0 (2026-12-16)
 
 - **Muse native memory layout support (schema v5)**:

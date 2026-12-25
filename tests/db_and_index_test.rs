@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use mboost::config::{self, AppConfig, LoadOpts, ModelSpec};
 use mboost::db::{self, IndexOptions, IndexOverrides};
 use mboost::error::Error;
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, params};
 use sha2::{Digest, Sha256};
 
 fn dummy_spec(dim: usize, key: &str, name: &str, pooling: &str) -> ModelSpec {
@@ -29,7 +29,9 @@ fn dummy_spec(dim: usize, key: &str, name: &str, pooling: &str) -> ModelSpec {
 
 fn sha256_vec(text: &str, dim: usize) -> Vec<f32> {
     let h = Sha256::digest(text.as_bytes());
-    (0..dim).map(|i| (h[i % h.len()] as f32 - 128.0) / 128.0).collect()
+    (0..dim)
+        .map(|i| (h[i % h.len()] as f32 - 128.0) / 128.0)
+        .collect()
 }
 
 type CallLog = Arc<Mutex<Vec<Vec<String>>>>;
@@ -45,7 +47,12 @@ fn dummy_embed(dim: usize) -> (CallLog, DummyEmbedFn) {
     (calls, f)
 }
 
-fn cfg_for(root: &Path, cwd: &Path, mem_file: Option<&Path>, max_chunk: Option<usize>) -> AppConfig {
+fn cfg_for(
+    root: &Path,
+    cwd: &Path,
+    mem_file: Option<&Path>,
+    max_chunk: Option<usize>,
+) -> AppConfig {
     config::load_config(&LoadOpts {
         root: Some(root.to_string_lossy().into_owned()),
         memory_file: mem_file.map(|p| p.to_string_lossy().into_owned()),
@@ -83,7 +90,11 @@ fn full_staged_rebuild_incremental_reuse_and_delete() {
     fs::create_dir_all(&mem).unwrap();
     let f1 = mem.join("2026-11-25.md");
     let f2 = mem.join("2026-11-26.md");
-    fs::write(&f1, "# 記録1\n北風クラウドの設定手順書を作成した。\n\n## セクション2\n変更されない段落。\n").unwrap();
+    fs::write(
+        &f1,
+        "# 記録1\n北風クラウドの設定手順書を作成した。\n\n## セクション2\n変更されない段落。\n",
+    )
+    .unwrap();
     fs::write(&f2, "# 記録2\n港湾物流のデモ機発送予定。\n").unwrap();
 
     let cfg = cfg_for(&root, &base, None, None);
@@ -93,30 +104,72 @@ fn full_staged_rebuild_incremental_reuse_and_delete() {
     let files = [f1.clone(), f2.clone()];
 
     let res1 = db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_path), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert_eq!(res1.total_chunks, 3);
     assert_eq!(res1.new_chunks, 3);
     assert_eq!(calls.lock().unwrap().len(), 1);
-    assert!(fs::read_dir(&base).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".rebuild-")));
+    assert!(
+        fs::read_dir(&base)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().contains(".rebuild-"))
+    );
 
     // No-op when files are unchanged
     let res_noop = db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: false, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_path), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert_eq!(res_noop.files_indexed, 0);
     assert_eq!(calls.lock().unwrap().len(), 1);
 
     // Edit f1 (1 chunk unchanged, 1 chunk modified) -> reuses unchanged embedding
-    fs::write(&f1, "# 記録1\n北風クラウドの設定手順書を更新した。\n\n## セクション2\n変更されない段落。\n").unwrap();
+    fs::write(
+        &f1,
+        "# 記録1\n北風クラウドの設定手順書を更新した。\n\n## セクション2\n変更されない段落。\n",
+    )
+    .unwrap();
     bump_mtime(&f1, 2);
     let res_inc = db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: false, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_path), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert_eq!(res_inc.files_indexed, 1);
@@ -129,14 +182,33 @@ fn full_staged_rebuild_incremental_reuse_and_delete() {
     fs::remove_file(&f2).unwrap();
     let files_after = [f1.clone()];
     let res_del = db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: false, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_path), files: Some(&files_after), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files_after),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert_eq!(res_del.files_deleted, 1);
     assert_eq!(res_del.total_chunks, 2);
 
-    let st = db::inspect_index_status_with_spec(&cfg, &db_path, &files_after, &spec, true, config::MAX_RECOMMENDED_CHUNKS).unwrap();
+    let st = db::inspect_index_status_with_spec(
+        &cfg,
+        &db_path,
+        &files_after,
+        &spec,
+        true,
+        config::MAX_RECOMMENDED_CHUNKS,
+    )
+    .unwrap();
     assert_eq!(st["fts_ok"], true);
     assert_eq!(st["stale_files"], serde_json::json!([]));
     assert_eq!(st["deleted_files"], serde_json::json!([]));
@@ -159,24 +231,52 @@ fn schema_and_model_mismatch_auto_rebuild() {
     let spec_a = dummy_spec(8, "model-a", "example/model-a", "mean");
     let (_, embed_a) = dummy_embed(8);
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_a) },
-        &IndexOverrides { db_path: Some(&db_path), files: Some(&files), spec: Some(&spec_a), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_a),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files),
+            spec: Some(&spec_a),
+            ..Default::default()
+        },
     )
     .unwrap();
 
     let spec_b = dummy_spec(16, "model-b", "example/model-b", "mean");
     let conn = db::open_db(&db_path, false).unwrap();
     let err = db::require_current_schema(&conn, Some(&spec_b), true, false).unwrap_err();
-    assert!(matches!(err, Error::Schema(ref m) if m.contains("model/dim")), "{err}");
+    assert!(
+        matches!(err, Error::Schema(ref m) if m.contains("model/dim")),
+        "{err}"
+    );
     let meta = db::require_current_schema(&conn, Some(&spec_b), false, false).unwrap();
-    assert_eq!(meta.get("model_name").map(String::as_str), Some("example/model-a"));
+    assert_eq!(
+        meta.get("model_name").map(String::as_str),
+        Some("example/model-a")
+    );
     drop(conn);
 
     // Incremental index with model B auto-switches to staged full rebuild
     let (_, embed_b) = dummy_embed(16);
     let res_b = db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: false, verbose: false, refresh_only: false, embed_fn: Some(&embed_b) },
-        &IndexOverrides { db_path: Some(&db_path), files: Some(&files), spec: Some(&spec_b), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_b),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files),
+            spec: Some(&spec_b),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert_eq!((res_b.dim, res_b.total_chunks), (16, 1));
@@ -184,9 +284,16 @@ fn schema_and_model_mismatch_auto_rebuild() {
     // Legacy DB raises Error::Schema
     let legacy = base.join("legacy.db");
     let c = Connection::open(&legacy).unwrap();
-    c.execute("CREATE TABLE chunks(id INTEGER PRIMARY KEY, path TEXT, text TEXT)", []).unwrap();
+    c.execute(
+        "CREATE TABLE chunks(id INTEGER PRIMARY KEY, path TEXT, text TEXT)",
+        [],
+    )
+    .unwrap();
     let err = db::require_current_schema(&c, Some(&spec_a), true, false).unwrap_err();
-    assert!(matches!(err, Error::Schema(ref m) if m.contains("legacy")), "{err}");
+    assert!(
+        matches!(err, Error::Schema(ref m) if m.contains("legacy")),
+        "{err}"
+    );
 }
 
 #[test]
@@ -203,25 +310,71 @@ fn embed_cache_hit_preservation_corrupt_blob_and_readonly() {
     let files = [f1];
 
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_path), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     let conn = db::open_db(&db_path, false).unwrap();
-    let (v1, hit1) = db::get_cached_query_embedding_with_spec(&conn, "キャッシュ試験", &spec, None, Some(&embed_fn), true).unwrap();
+    let (v1, hit1) = db::get_cached_query_embedding_with_spec(
+        &conn,
+        "キャッシュ試験",
+        &spec,
+        None,
+        Some(&embed_fn),
+        true,
+    )
+    .unwrap();
     assert!(!hit1);
-    let (v2, hit2) = db::get_cached_query_embedding_with_spec(&conn, "キャッシュ試験", &spec, None, Some(&embed_fn), true).unwrap();
+    let (v2, hit2) = db::get_cached_query_embedding_with_spec(
+        &conn,
+        "キャッシュ試験",
+        &spec,
+        None,
+        Some(&embed_fn),
+        true,
+    )
+    .unwrap();
     assert!(hit2 && close_f32(&v1, &v2));
     assert_eq!(calls.lock().unwrap().len(), 2);
     drop(conn);
 
     // Full staged rebuild preserves matching embed_cache
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_path), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
-    let st = db::inspect_index_status_with_spec(&cfg, &db_path, &files, &spec, true, config::MAX_RECOMMENDED_CHUNKS).unwrap();
+    let st = db::inspect_index_status_with_spec(
+        &cfg,
+        &db_path,
+        &files,
+        &spec,
+        true,
+        config::MAX_RECOMMENDED_CHUNKS,
+    )
+    .unwrap();
     assert_eq!(st["embed_cache"], 1);
     assert_eq!(st["fts_ok"], true);
 
@@ -229,14 +382,34 @@ fn embed_cache_hit_preservation_corrupt_blob_and_readonly() {
     let conn = db::open_db(&db_path, true).unwrap();
     let mkey = db::cache_model_key(&spec);
     let qhash = db::sha256_hex("壊れキャッシュ");
-    conn.execute("INSERT INTO embed_cache VALUES (?,?,?,?)", params![mkey, qhash, b"short".as_slice(), "2026-11-28"]).unwrap();
-    let (vec, hit) = db::get_cached_query_embedding_with_spec(&conn, "壊れキャッシュ", &spec, None, Some(&embed_fn), true).unwrap();
+    conn.execute(
+        "INSERT INTO embed_cache VALUES (?,?,?,?)",
+        params![mkey, qhash, b"short".as_slice(), "2026-11-28"],
+    )
+    .unwrap();
+    let (vec, hit) = db::get_cached_query_embedding_with_spec(
+        &conn,
+        "壊れキャッシュ",
+        &spec,
+        None,
+        Some(&embed_fn),
+        true,
+    )
+    .unwrap();
     assert!(!hit && vec.len() == 8);
     drop(conn);
 
     // Read-only DB degrades gracefully on cache miss
     let ro = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let (vec2, hit2) = db::get_cached_query_embedding_with_spec(&ro, "未キャッシュ", &spec, None, Some(&embed_fn), true).unwrap();
+    let (vec2, hit2) = db::get_cached_query_embedding_with_spec(
+        &ro,
+        "未キャッシュ",
+        &spec,
+        None,
+        Some(&embed_fn),
+        true,
+    )
+    .unwrap();
     assert!(!hit2 && vec2.len() == 8);
 }
 
@@ -246,18 +419,36 @@ fn status_detects_staleness_corrupted_fts_and_chunk_limit() {
     let root = base.join("vault");
     fs::create_dir_all(root.join("memory")).unwrap();
     let f1 = root.join("memory/2026-11-28.md");
-    fs::write(&f1, format!("# 見出し\n{}\n", "長い合成文章のテストです。".repeat(25))).unwrap();
+    fs::write(
+        &f1,
+        format!("# 見出し\n{}\n", "長い合成文章のテストです。".repeat(25)),
+    )
+    .unwrap();
     let cfg = cfg_for(&root, &base, None, Some(100));
     let db_path = base.join("index.db");
     let spec = dummy_spec(8, "dummy", "example/dummy", "mean");
     let (_, embed_fn) = dummy_embed(8);
     let files = [f1.clone()];
 
-    assert_eq!(db::inspect_index_status_with_spec(&cfg, &db_path, &files, &spec, false, 2).unwrap()["exists"], false);
+    assert_eq!(
+        db::inspect_index_status_with_spec(&cfg, &db_path, &files, &spec, false, 2).unwrap()["exists"],
+        false
+    );
 
     let res = db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_path), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert!(res.total_chunks >= 3);
@@ -267,18 +458,42 @@ fn status_detects_staleness_corrupted_fts_and_chunk_limit() {
     assert_eq!(over["fts_ok"], true);
 
     fs::write(&f1, "# 見出し\n更新後の内容です。\n").unwrap();
-    let st = db::inspect_index_status_with_spec(&cfg, &db_path, &files, &spec, true, config::MAX_RECOMMENDED_CHUNKS).unwrap();
-    assert_eq!(st["stale_files"], serde_json::json!(["memory/2026-11-28.md"]));
+    let st = db::inspect_index_status_with_spec(
+        &cfg,
+        &db_path,
+        &files,
+        &spec,
+        true,
+        config::MAX_RECOMMENDED_CHUNKS,
+    )
+    .unwrap();
+    assert_eq!(
+        st["stale_files"],
+        serde_json::json!(["memory/2026-11-28.md"])
+    );
     let conn = db::open_db(&db_path, false).unwrap();
     let sn = db::inspect_staleness_for(&conn, &cfg, &files).unwrap();
-    assert!(db::format_staleness_notice(&db_path, &sn).unwrap().contains("1 modified"));
+    assert!(
+        db::format_staleness_notice(&db_path, &sn)
+            .unwrap()
+            .contains("1 modified")
+    );
     drop(conn);
 
     // Corrupt FTS by editing chunks.text directly without updating chunks_fts
     let conn = db::open_db(&db_path, true).unwrap();
-    conn.execute("UPDATE chunks SET text = 'corrupted consistency'", []).unwrap();
+    conn.execute("UPDATE chunks SET text = 'corrupted consistency'", [])
+        .unwrap();
     drop(conn);
-    let st_bad = db::inspect_index_status_with_spec(&cfg, &db_path, &files, &spec, true, config::MAX_RECOMMENDED_CHUNKS).unwrap();
+    let st_bad = db::inspect_index_status_with_spec(
+        &cfg,
+        &db_path,
+        &files,
+        &spec,
+        true,
+        config::MAX_RECOMMENDED_CHUNKS,
+    )
+    .unwrap();
     assert_eq!(st_bad["fts_ok"], false);
 }
 
@@ -295,8 +510,19 @@ fn embed_fn_dim_mismatch_and_concurrent_file_lock() {
     let files = [f1];
     let bad_embed = |xs: &[String]| Ok(vec![vec![1.0f32; 4]; xs.len()]);
     let err = db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&bad_embed) },
-        &IndexOverrides { db_path: Some(&db_path), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&bad_embed),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap_err();
     assert!(err.to_string().contains("dimension mismatch"), "{err}");
@@ -343,31 +569,69 @@ fn dual_fts_sync_and_v2_v3_v4_upgrades_with_cache_migration() {
 
     // Incremental update removes old tokens from both FTS5 tables and chunks_nfkc
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_path), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     fs::write(&f1, "# NewTopic\nGo CI updated note.\n").unwrap();
     bump_mtime(&f1, 2);
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: false, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_path), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     let conn = db::open_db(&db_path, false).unwrap();
     let cnt = |q: &str| conn.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap();
-    assert_eq!(cnt("SELECT COUNT(*) FROM chunks_fts_words WHERE chunks_fts_words MATCH '\"munchen\"'"), 0);
-    assert_eq!(cnt("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH '\"OldTopic\"'"), 0);
+    assert_eq!(
+        cnt("SELECT COUNT(*) FROM chunks_fts_words WHERE chunks_fts_words MATCH '\"munchen\"'"),
+        0
+    );
+    assert_eq!(
+        cnt("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH '\"OldTopic\"'"),
+        0
+    );
     assert_eq!(cnt("SELECT COUNT(*) FROM chunks_nfkc"), 0);
-    assert_eq!(cnt("SELECT COUNT(*) FROM chunks_fts_words WHERE chunks_fts_words MATCH '\"Go\"'"), 1);
+    assert_eq!(
+        cnt("SELECT COUNT(*) FROM chunks_fts_words WHERE chunks_fts_words MATCH '\"Go\"'"),
+        1
+    );
     drop(conn);
 
     // Corrupt ONLY chunks_fts_words -> integrity check catches it
     let conn = db::open_db(&db_path, true).unwrap();
-    let (cid, m, tx): (i64, String, String) = conn.query_row("SELECT id, meta, text FROM chunks LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    let (cid, m, tx): (i64, String, String) = conn
+        .query_row("SELECT id, meta, text FROM chunks LIMIT 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
     conn.execute("INSERT INTO chunks_fts_words(chunks_fts_words, rowid, meta, text) VALUES('delete', ?, ?, ?)", params![cid, m, tx]).unwrap();
     drop(conn);
-    assert_eq!(db::inspect_index_status_with_spec(&cfg, &db_path, &files, &spec, true, 50_000).unwrap()["fts_ok"], false);
+    assert_eq!(
+        db::inspect_index_status_with_spec(&cfg, &db_path, &files, &spec, true, 50_000).unwrap()["fts_ok"],
+        false
+    );
 
     // v2 -> v5 migrates legacy cache for mean, NOT for cls
     let spec_mean = dummy_spec(4, "same", "example/same", "mean");
@@ -390,59 +654,141 @@ fn dual_fts_sync_and_v2_v3_v4_upgrades_with_cache_migration() {
         let qh = db::sha256_hex("v2 cached");
         c.execute(
             "INSERT INTO embed_cache VALUES (?,?,?,?)",
-            params!["example/same|4d|query: ", qh, db::vec_to_blob(&[1.0, 0.0, 0.0, 0.0]), "2026-12-01"],
+            params![
+                "example/same|4d|query: ",
+                qh,
+                db::vec_to_blob(&[1.0, 0.0, 0.0, 0.0]),
+                "2026-12-01"
+            ],
         )
         .unwrap();
     };
     let v2m = base.join("v2_mean.db");
     make_v2(&v2m);
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: false, verbose: false, refresh_only: false, embed_fn: Some(&ef_mean) },
-        &IndexOverrides { db_path: Some(&v2m), files: Some(&files), spec: Some(&spec_mean), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&ef_mean),
+        },
+        &IndexOverrides {
+            db_path: Some(&v2m),
+            files: Some(&files),
+            spec: Some(&spec_mean),
+            ..Default::default()
+        },
     )
     .unwrap();
     let cm = db::open_db(&v2m, false).unwrap();
-    let (vm, hit_vm) = db::get_cached_query_embedding_with_spec(&cm, "v2 cached", &spec_mean, None, Some(&ef_cls), true).unwrap();
+    let (vm, hit_vm) = db::get_cached_query_embedding_with_spec(
+        &cm,
+        "v2 cached",
+        &spec_mean,
+        None,
+        Some(&ef_cls),
+        true,
+    )
+    .unwrap();
     assert!(hit_vm && close_f32(&vm, &[1.0, 0.0, 0.0, 0.0]));
-    assert!(matches!(db::require_current_schema(&cm, Some(&spec_cls), true, false), Err(Error::Schema(m)) if m.contains("pooling")));
+    assert!(
+        matches!(db::require_current_schema(&cm, Some(&spec_cls), true, false), Err(Error::Schema(m)) if m.contains("pooling"))
+    );
     drop(cm);
 
     let v2c = base.join("v2_cls.db");
     make_v2(&v2c);
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: false, verbose: false, refresh_only: false, embed_fn: Some(&ef_cls) },
-        &IndexOverrides { db_path: Some(&v2c), files: Some(&files), spec: Some(&spec_cls), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&ef_cls),
+        },
+        &IndexOverrides {
+            db_path: Some(&v2c),
+            files: Some(&files),
+            spec: Some(&spec_cls),
+            ..Default::default()
+        },
     )
     .unwrap();
     let cc = db::open_db(&v2c, false).unwrap();
-    let (vc, hit_vc) = db::get_cached_query_embedding_with_spec(&cc, "v2 cached", &spec_cls, None, Some(&ef_cls), true).unwrap();
+    let (vc, hit_vc) = db::get_cached_query_embedding_with_spec(
+        &cc,
+        "v2 cached",
+        &spec_cls,
+        None,
+        Some(&ef_cls),
+        true,
+    )
+    .unwrap();
     assert!(!hit_vc && close_f32(&vc, &[0.0, 1.0, 0.0, 0.0]));
     drop(cc);
 
     // Unmarked v3 cache (no pooling key) MUST NOT migrate even for mean
     let v3_unmarked = base.join("v3_unmarked.db");
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&ef_cls) },
-        &IndexOverrides { db_path: Some(&v3_unmarked), files: Some(&files), spec: Some(&spec_cls), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&ef_cls),
+        },
+        &IndexOverrides {
+            db_path: Some(&v3_unmarked),
+            files: Some(&files),
+            spec: Some(&spec_cls),
+            ..Default::default()
+        },
     )
     .unwrap();
     {
         let c = Connection::open(&v3_unmarked).unwrap();
-        c.execute("UPDATE index_meta SET value='3' WHERE key='schema_version'", []).unwrap();
-        c.execute("DELETE FROM index_meta WHERE key='pooling'", []).unwrap();
+        c.execute(
+            "UPDATE index_meta SET value='3' WHERE key='schema_version'",
+            [],
+        )
+        .unwrap();
+        c.execute("DELETE FROM index_meta WHERE key='pooling'", [])
+            .unwrap();
         c.execute(
             "INSERT INTO embed_cache VALUES (?,?,?,?)",
-            params!["example/same|4d|query: ", db::sha256_hex("ambig"), db::vec_to_blob(&[0.0, 1.0, 0.0, 0.0]), "2026-12-09"],
+            params![
+                "example/same|4d|query: ",
+                db::sha256_hex("ambig"),
+                db::vec_to_blob(&[0.0, 1.0, 0.0, 0.0]),
+                "2026-12-09"
+            ],
         )
         .unwrap();
     }
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: false, verbose: false, refresh_only: false, embed_fn: Some(&ef_mean) },
-        &IndexOverrides { db_path: Some(&v3_unmarked), files: Some(&files), spec: Some(&spec_mean), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&ef_mean),
+        },
+        &IndexOverrides {
+            db_path: Some(&v3_unmarked),
+            files: Some(&files),
+            spec: Some(&spec_mean),
+            ..Default::default()
+        },
     )
     .unwrap();
     let c3 = db::open_db(&v3_unmarked, false).unwrap();
-    assert_eq!(c3.query_row("SELECT COUNT(*) FROM embed_cache", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(
+        c3.query_row("SELECT COUNT(*) FROM embed_cache", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
     drop(c3);
 
     // v4 -> v5 preserves marked embed_cache and populates tier & end_line
@@ -466,20 +812,48 @@ fn dual_fts_sync_and_v2_v3_v4_upgrades_with_cache_migration() {
         .unwrap();
         c.execute(
             "INSERT INTO embed_cache VALUES (?,?,?,?)",
-            params![db::cache_model_key(&spec_mean), db::sha256_hex("v4 q"), db::vec_to_blob(&[1.0, 0.0, 0.0, 0.0]), "2026-12-11"],
+            params![
+                db::cache_model_key(&spec_mean),
+                db::sha256_hex("v4 q"),
+                db::vec_to_blob(&[1.0, 0.0, 0.0, 0.0]),
+                "2026-12-11"
+            ],
         )
         .unwrap();
     }
     let bank_files = [f_bank];
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: false, verbose: false, refresh_only: false, embed_fn: Some(&ef_mean) },
-        &IndexOverrides { db_path: Some(&v4), files: Some(&bank_files), spec: Some(&spec_mean), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&ef_mean),
+        },
+        &IndexOverrides {
+            db_path: Some(&v4),
+            files: Some(&bank_files),
+            spec: Some(&spec_mean),
+            ..Default::default()
+        },
     )
     .unwrap();
     let c4 = db::open_db(&v4, false).unwrap();
-    let row: (i64, i64, String) = c4.query_row("SELECT start_line, end_line, tier FROM chunks", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    let row: (i64, i64, String) = c4
+        .query_row("SELECT start_line, end_line, tier FROM chunks", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
     assert_eq!(row, (1, 3, "bank".to_string()));
-    let (v4q, hit) = db::get_cached_query_embedding_with_spec(&c4, "v4 q", &spec_mean, None, Some(&ef_cls), true).unwrap();
+    let (v4q, hit) = db::get_cached_query_embedding_with_spec(
+        &c4,
+        "v4 q",
+        &spec_mean,
+        None,
+        Some(&ef_cls),
+        true,
+    )
+    .unwrap();
     assert!(hit && close_f32(&v4q, &[1.0, 0.0, 0.0, 0.0]));
 }
 
@@ -501,30 +875,73 @@ fn full_rebuild_recovers_corrupt_notadb_and_quarantine_helper() {
     fs::write(base.join("notadb.db-wal"), b"stale wal").unwrap();
     fs::write(base.join("notadb.db-shm"), b"stale shm").unwrap();
     let res = db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_bad), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_bad),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert_eq!(res.total_chunks, 1);
     assert!(!base.join("notadb.db-wal").exists() && !base.join("notadb.db-shm").exists());
-    assert!(fs::read_dir(&base).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".notadb.db.corrupt-")));
-    assert_eq!(db::inspect_index_status_with_spec(&cfg, &db_bad, &files, &spec, true, 50_000).unwrap()["fts_ok"], true);
+    assert!(fs::read_dir(&base).unwrap().flatten().all(|e| {
+        !e.file_name()
+            .to_string_lossy()
+            .starts_with(".notadb.db.corrupt-")
+    }));
+    assert_eq!(
+        db::inspect_index_status_with_spec(&cfg, &db_bad, &files, &spec, true, 50_000).unwrap()["fts_ok"],
+        true
+    );
 
     // 2. Truncated DB file
     let db_trunc = base.join("trunc.db");
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_trunc), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_trunc),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     let raw = fs::read(&db_trunc).unwrap();
     fs::write(&db_trunc, &raw[..200]).unwrap();
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_trunc), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_trunc),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
-    assert_eq!(db::inspect_index_status_with_spec(&cfg, &db_trunc, &files, &spec, true, 50_000).unwrap()["fts_ok"], true);
+    assert_eq!(
+        db::inspect_index_status_with_spec(&cfg, &db_trunc, &files, &spec, true, 50_000).unwrap()["fts_ok"],
+        true
+    );
 
     // 3. Quarantine helper: moves all sidecars, refuses directories, retains quarantine on double-failure
     let target = base.join("idx.db");
@@ -536,7 +953,11 @@ fn full_rebuild_recovers_corrupt_notadb_and_quarantine_helper() {
     fs::write(&stage, b"GOOD_STAGE").unwrap();
     db::quarantine_and_replace(&stage, &target).unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"GOOD_STAGE");
-    assert!(["-wal", "-shm", "-journal"].iter().all(|s| !base.join(format!("idx.db{s}")).exists()));
+    assert!(
+        ["-wal", "-shm", "-journal"]
+            .iter()
+            .all(|s| !base.join(format!("idx.db{s}")).exists())
+    );
 
     let dir_target = base.join("dir_guard.db");
     let dir_stage = base.join("dir_guard.stage");
@@ -546,7 +967,10 @@ fn full_rebuild_recovers_corrupt_notadb_and_quarantine_helper() {
     fs::create_dir(&shm_dir).unwrap();
     fs::write(shm_dir.join("precious.txt"), "keep-me").unwrap();
     assert!(db::quarantine_and_replace(&dir_stage, &dir_target).is_err());
-    assert_eq!(fs::read_to_string(shm_dir.join("precious.txt")).unwrap(), "keep-me");
+    assert_eq!(
+        fs::read_to_string(shm_dir.join("precious.txt")).unwrap(),
+        "keep-me"
+    );
     assert_eq!(fs::read(&dir_target).unwrap(), b"ORIG_DB");
 
     let ft = base.join("double_fail.db");
@@ -559,13 +983,21 @@ fn full_rebuild_recovers_corrupt_notadb_and_quarantine_helper() {
         if src == fs_stage && dst == ft {
             return Err(std::io::Error::other("injected publish failure"));
         }
-        if dst == ft && src.parent().and_then(|p| p.file_name()).is_some_and(|n| n.to_string_lossy().starts_with(".double_fail.db.corrupt-")) {
+        if dst == ft
+            && src
+                .parent()
+                .and_then(|p| p.file_name())
+                .is_some_and(|n| n.to_string_lossy().starts_with(".double_fail.db.corrupt-"))
+        {
             return Err(std::io::Error::other("injected restore failure"));
         }
         fs::rename(src, dst)
     })
     .unwrap_err();
-    assert!(err.to_string().contains("quarantined copies retained at"), "{err}");
+    assert!(
+        err.to_string().contains("quarantined copies retained at"),
+        "{err}"
+    );
     assert_eq!(fs::read(&fw).unwrap(), b"RECOVERABLE_WAL");
 }
 
@@ -586,8 +1018,19 @@ fn backup_wal_8k_reader_deadline_and_delete_mode_portability() {
     fs::create_dir(&ro_dir).unwrap();
     let ro_db = ro_dir.join("index.db");
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&ro_db), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&ro_db),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert_eq!(&fs::read(&ro_db).unwrap()[18..20], &[1, 1]);
@@ -595,9 +1038,16 @@ fn backup_wal_8k_reader_deadline_and_delete_mode_portability() {
     fs::set_permissions(&ro_db, fs::Permissions::from_mode(0o444)).unwrap();
     fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
     let ro_conn = db::open_db(&ro_db, false).unwrap();
-    let jm: String = ro_conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+    let jm: String = ro_conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(jm.to_lowercase(), "delete");
-    assert_eq!(ro_conn.query_row("SELECT heading FROM chunks", [], |r| r.get::<_, String>(0)).unwrap(), "Portable");
+    assert_eq!(
+        ro_conn
+            .query_row("SELECT heading FROM chunks", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "Portable"
+    );
     drop(ro_conn);
     fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(&ro_db, fs::Permissions::from_mode(0o644)).unwrap();
@@ -610,24 +1060,69 @@ fn backup_wal_8k_reader_deadline_and_delete_mode_portability() {
     }
     let wal_reader = Connection::open(&db_8k).unwrap();
     wal_reader.execute_batch("BEGIN;").unwrap();
-    assert_eq!(wal_reader.query_row("SELECT v FROM legacy", [], |r| r.get::<_, String>(0)).unwrap(), "old8k");
+    assert_eq!(
+        wal_reader
+            .query_row("SELECT v FROM legacy", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "old8k"
+    );
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_8k), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_8k),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     let c8 = Connection::open(&db_8k).unwrap();
-    assert_eq!(c8.query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0)).unwrap(), 8192);
-    assert_eq!(c8.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0)).unwrap().to_lowercase(), "wal");
-    assert_eq!(c8.query_row("SELECT heading FROM chunks", [], |r| r.get::<_, String>(0)).unwrap(), "Portable");
-    assert_eq!(wal_reader.query_row("SELECT v FROM legacy", [], |r| r.get::<_, String>(0)).unwrap(), "old8k");
+    assert_eq!(
+        c8.query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        8192
+    );
+    assert_eq!(
+        c8.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+            .unwrap()
+            .to_lowercase(),
+        "wal"
+    );
+    assert_eq!(
+        c8.query_row("SELECT heading FROM chunks", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "Portable"
+    );
+    assert_eq!(
+        wal_reader
+            .query_row("SELECT v FROM legacy", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "old8k"
+    );
     drop(wal_reader);
 
     // 3. Monotonic deadline on writer contention
     let db_lock = base.join("locked.db");
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_lock), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_lock),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     drop(db::open_db(&db_lock, true).unwrap());
@@ -646,21 +1141,46 @@ fn backup_wal_8k_reader_deadline_and_delete_mode_portability() {
     b_locked.wait();
     let t0 = Instant::now();
     let err = db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_lock), files: Some(&files), spec: Some(&spec), busy_timeout_ms: Some(40) },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_lock),
+            files: Some(&files),
+            spec: Some(&spec),
+            busy_timeout_ms: Some(40),
+        },
     )
     .unwrap_err();
     let elapsed = t0.elapsed();
     b_release.wait();
     th.join().unwrap();
-    assert!(matches!(err, Error::Sqlite(ref e) if db::is_write_contention(e)), "{err}");
+    assert!(
+        matches!(err, Error::Sqlite(ref e) if db::is_write_contention(e)),
+        "{err}"
+    );
     assert!(elapsed < Duration::from_millis(500), "took {elapsed:?}");
 
     // 4. Incremental update preserves DELETE mode and waits for an active reader
     let db_del = base.join("fresh_del.db");
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_del), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_del),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     fs::write(&f1, "# V2\nUpdated note.\n").unwrap();
@@ -671,24 +1191,54 @@ fn backup_wal_8k_reader_deadline_and_delete_mode_portability() {
     let th2 = std::thread::spawn(move || {
         let r = db::open_db(&db_del2, false).unwrap();
         db::read_snapshot(&r, || {
-            assert_eq!(r.query_row("SELECT heading FROM chunks", [], |r| r.get::<_, String>(0)).unwrap(), "Portable");
+            assert_eq!(
+                r.query_row("SELECT heading FROM chunks", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "Portable"
+            );
             b_rd2.wait();
             std::thread::sleep(Duration::from_millis(80));
-            assert_eq!(r.query_row("SELECT heading FROM chunks", [], |r| r.get::<_, String>(0)).unwrap(), "Portable");
+            assert_eq!(
+                r.query_row("SELECT heading FROM chunks", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "Portable"
+            );
             Ok(())
         })
         .unwrap();
     });
     b_rd.wait();
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg, full: false, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { db_path: Some(&db_del), files: Some(&files), spec: Some(&spec), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_del),
+            files: Some(&files),
+            spec: Some(&spec),
+            ..Default::default()
+        },
     )
     .unwrap();
     th2.join().unwrap();
     let c_after = Connection::open(&db_del).unwrap();
-    assert_eq!(c_after.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0)).unwrap().to_lowercase(), "delete");
-    assert_eq!(c_after.query_row("SELECT heading FROM chunks", [], |r| r.get::<_, String>(0)).unwrap(), "V2");
+    assert_eq!(
+        c_after
+            .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+            .unwrap()
+            .to_lowercase(),
+        "delete"
+    );
+    assert_eq!(
+        c_after
+            .query_row("SELECT heading FROM chunks", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "V2"
+    );
 }
 
 #[test]
@@ -708,8 +1258,17 @@ fn tier_drift_path_alias_dedup_and_refresh_only_mismatch() {
     let cfg_a = cfg_for(&root, &base, Some(&fa), None);
     let db_path = cfg_a.db_path();
     db::index_files_ext(
-        &IndexOptions { cfg: &cfg_a, full: true, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { spec: Some(&spec_a), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg_a,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            spec: Some(&spec_a),
+            ..Default::default()
+        },
     )
     .unwrap();
     let calls_first = calls.lock().unwrap().len();
@@ -724,16 +1283,37 @@ fn tier_drift_path_alias_dedup_and_refresh_only_mismatch() {
     drop(conn);
 
     let res = db::index_files_ext(
-        &IndexOptions { cfg: &cfg_b, full: false, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { spec: Some(&spec_a), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg_b,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            spec: Some(&spec_a),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert_eq!(res.new_chunks, 0);
     assert_eq!(calls.lock().unwrap().len(), calls_first);
     let conn = db::open_db(&db_path, false).unwrap();
-    let mut stmt = conn.prepare("SELECT path, tier FROM chunks ORDER BY path").unwrap();
-    let tiers: Vec<(String, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
-    assert_eq!(tiers, vec![("memory/summary_a.md".into(), "other".into()), ("memory/summary_b.md".into(), "evergreen".into())]);
+    let mut stmt = conn
+        .prepare("SELECT path, tier FROM chunks ORDER BY path")
+        .unwrap();
+    let tiers: Vec<(String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(
+        tiers,
+        vec![
+            ("memory/summary_a.md".into(), "other".into()),
+            ("memory/summary_b.md".into(), "evergreen".into())
+        ]
+    );
     drop(stmt);
     drop(conn);
 
@@ -743,8 +1323,18 @@ fn tier_drift_path_alias_dedup_and_refresh_only_mismatch() {
     let alias = mem.join("..").join("memory").join("summary_a.md");
     let alias_files = [fa.clone(), alias];
     let res_alias = db::index_files_ext(
-        &IndexOptions { cfg: &cfg_b, full: false, verbose: false, refresh_only: false, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { files: Some(&alias_files), spec: Some(&spec_a), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg_b,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            files: Some(&alias_files),
+            spec: Some(&spec_a),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert_eq!(res_alias.files_indexed, 1);
@@ -753,8 +1343,17 @@ fn tier_drift_path_alias_dedup_and_refresh_only_mismatch() {
     fs::write(&fa, "# A\nEdited again.\n").unwrap();
     bump_mtime(&fa, 4);
     let err = db::index_files_ext(
-        &IndexOptions { cfg: &cfg_b, full: false, verbose: false, refresh_only: true, embed_fn: Some(&embed_fn) },
-        &IndexOverrides { spec: Some(&spec_b), ..Default::default() },
+        &IndexOptions {
+            cfg: &cfg_b,
+            full: false,
+            verbose: false,
+            refresh_only: true,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            spec: Some(&spec_b),
+            ..Default::default()
+        },
     )
     .unwrap_err();
     assert!(matches!(err, Error::Schema(_)), "{err}");
@@ -777,7 +1376,13 @@ fn opens_python_created_index_without_false_staleness() {
     let spec = cfg.model_spec().unwrap();
     let meta = db::require_current_schema(&conn, Some(&spec), true, false).unwrap();
     assert_eq!(meta.get("schema_version").map(String::as_str), Some("5"));
-    assert_eq!(meta.get("model_name").map(String::as_str), Some("intfloat/multilingual-e5-small"));
+    assert_eq!(
+        meta.get("model_name").map(String::as_str),
+        Some("intfloat/multilingual-e5-small")
+    );
     let st = db::inspect_staleness(&conn, &cfg).unwrap();
-    assert!(!st.is_stale(), "unexpected staleness on Python index: {st:?}");
+    assert!(
+        !st.is_stale(),
+        "unexpected staleness on Python index: {st:?}"
+    );
 }

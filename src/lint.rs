@@ -23,28 +23,67 @@ pub const CONTEXT_WARN_PCT: usize = 85;
 static OPEN_DEADLINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:due|deadline|期限|締切|締め切り)\s*[:：]\s*(\d{4}-\d{2}-\d{2}|\d{4}年\d{1,2}月\d{1,2}日)").unwrap()
 });
-const DEADLINE_WORDS: [&str; 10] = ["due", "deadline", "by ", "期限", "まで", "締切", "締め切り", "納期", "必着", "〆"];
+const DEADLINE_WORDS: [&str; 10] = [
+    "due",
+    "deadline",
+    "by ",
+    "期限",
+    "まで",
+    "締切",
+    "締め切り",
+    "納期",
+    "必着",
+    "〆",
+];
 static PENDING_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)(?:待ち|予定|未確認|未完了|未提出|未回答|未返信|未定|まだ|要確認|必要|期限|\b(?:pending|waiting|todo|tbd|unconfirmed|not\s+yet|due|deadline|overdue|follow(?:-|\s+)?up|needs\s+review)\b)",
     )
     .unwrap()
 });
-static STALE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:現在|まだ|未確認|未定|現状|\b(?:still|currently|unconfirmed|not\s+yet)\b)").unwrap());
+static STALE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:現在|まだ|未確認|未定|現状|\b(?:still|currently|unconfirmed|not\s+yet)\b)")
+        .unwrap()
+});
 const COMPLETION_MARKERS: [&str; 19] = [
-    "完了", "済み", "終了", "辞退", "却下", "クローズ", "送信済み", "提出済み", "公開済み", "解決", "対応済み", "削除済み",
-    "中止", "キャンセル", "不採用", "見送り", "取り下げ", "✅", "DONE",
+    "完了",
+    "済み",
+    "終了",
+    "辞退",
+    "却下",
+    "クローズ",
+    "送信済み",
+    "提出済み",
+    "公開済み",
+    "解決",
+    "対応済み",
+    "削除済み",
+    "中止",
+    "キャンセル",
+    "不採用",
+    "見送り",
+    "取り下げ",
+    "✅",
+    "DONE",
 ];
 static EN_COMPLETION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:done|completed|resolved|closed|submitted|sent|published|cancell?ed|declined|archived)\b").unwrap()
 });
-static PAST_TENSE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(しました|した)(。|）|\)|、|$)").unwrap());
+static PAST_TENSE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(しました|した)(。|）|\)|、|$)").unwrap());
 static CHECK_DONE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"✔\s*DONE").unwrap());
 static NEGATED_COMPLETION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    let mut stems: Vec<&str> = COMPLETION_MARKERS.iter().copied().filter(|w| *w != "✅" && *w != "DONE").collect();
+    let mut stems: Vec<&str> = COMPLETION_MARKERS
+        .iter()
+        .copied()
+        .filter(|w| *w != "✅" && *w != "DONE")
+        .collect();
     stems.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
-    let j = stems.iter().map(|w| regex::escape(w)).collect::<Vec<_>>().join("|");
+    let j = stems
+        .iter()
+        .map(|w| regex::escape(w))
+        .collect::<Vec<_>>()
+        .join("|");
     let pat = format!(
         "未(?:{j})(?:済み)?|(?:{j})(?:済み)?(?:\
 [はも]?(?:まだ)?(?:して|されて|できて|には?なって|には?至って)[はも]?(?:い?(?:ない|ません(?:でした)?|なかった)|おらず)\
@@ -66,7 +105,10 @@ fn ser_date<S: Serializer>(d: &NaiveDate, s: S) -> std::result::Result<S::Ok, S:
     s.serialize_str(&d.format("%Y-%m-%d").to_string())
 }
 
-fn ser_opt_date<S: Serializer>(d: &Option<NaiveDate>, s: S) -> std::result::Result<S::Ok, S::Error> {
+fn ser_opt_date<S: Serializer>(
+    d: &Option<NaiveDate>,
+    s: S,
+) -> std::result::Result<S::Ok, S::Error> {
     match d {
         Some(d) => ser_date(d, s),
         None => s.serialize_none(),
@@ -78,15 +120,21 @@ fn iso(d: NaiveDate) -> String {
 }
 
 fn blank_matches(re: &Regex, s: &str) -> String {
-    re.replace_all(s, |c: &Captures| " ".repeat(c[0].chars().count())).into_owned()
+    re.replace_all(s, |c: &Captures| " ".repeat(c[0].chars().count()))
+        .into_owned()
 }
 
 /// True when `line` (after hiding negated completions like `未完了` / `not yet done`) still contains a completion
 /// marker. `after_pos` is a *character* offset into `line` (matches before it are ignored).
 pub fn is_completed_line(line: &str, after_pos: usize) -> bool {
-    let scrubbed = blank_matches(&EN_NEGATED_COMPLETION_RE, &blank_matches(&NEGATED_COMPLETION_RE, line));
+    let scrubbed = blank_matches(
+        &EN_NEGATED_COMPLETION_RE,
+        &blank_matches(&NEGATED_COMPLETION_RE, line),
+    );
     let tail: String = scrubbed.chars().skip(after_pos).collect();
-    COMPLETION_MARKERS.iter().any(|w| tail.contains(w)) || EN_COMPLETION_RE.is_match(&tail) || PAST_TENSE_RE.is_match(&tail)
+    COMPLETION_MARKERS.iter().any(|w| tail.contains(w))
+        || EN_COMPLETION_RE.is_match(&tail)
+        || PAST_TENSE_RE.is_match(&tail)
 }
 
 fn char_idx(s: &str, byte_pos: usize) -> usize {
@@ -98,13 +146,19 @@ fn char_idx(s: &str, byte_pos: usize) -> usize {
 }
 
 pub fn is_lint_excluded(path: &Path, cfg: &AppConfig, include_bank: bool) -> bool {
-    let excluded: BTreeSet<&String> = cfg.lint_excluded_dirs.iter().filter(|d| !(include_bank && d.as_str() == "bank")).collect();
+    let excluded: BTreeSet<&String> = cfg
+        .lint_excluded_dirs
+        .iter()
+        .filter(|d| !(include_bank && d.as_str() == "bank"))
+        .collect();
     if excluded.is_empty() {
         return false;
     }
     let md_real = config::resolve_lenient(&cfg.memory_dir);
     let p_real = config::resolve_lenient(path);
-    let Ok(rel) = p_real.strip_prefix(&md_real) else { return false };
+    let Ok(rel) = p_real.strip_prefix(&md_real) else {
+        return false;
+    };
     let parts: Vec<_> = rel.components().collect();
     parts.len() >= 2 && excluded.contains(&parts[0].as_os_str().to_string_lossy().into_owned())
 }
@@ -113,7 +167,10 @@ pub fn latest_curated_date(path: &Path, ref_today: NaiveDate) -> Option<NaiveDat
     let lines = chunking::read_note_lines(path).unwrap_or_default();
     let fm_end = chunking::frontmatter_end_line(&lines);
     let mut candidates: Vec<NaiveDate> = vec![];
-    if let Some(d) = chunking::extract_path_date(path).and_then(|p| ack::parse_iso_date(&p)).filter(|d| *d <= ref_today) {
+    if let Some(d) = chunking::extract_path_date(path)
+        .and_then(|p| ack::parse_iso_date(&p))
+        .filter(|d| *d <= ref_today)
+    {
         candidates.push(d);
     }
     if fm_end > 0
@@ -123,8 +180,18 @@ pub fn latest_curated_date(path: &Path, ref_today: NaiveDate) -> Option<NaiveDat
     {
         candidates.push(d);
     }
-    let body = lines[fm_end.min(lines.len())..].iter().filter(|l| !chunking::open_marker_match(l)).cloned().collect::<Vec<_>>().join("\n");
-    candidates.extend(chunking::parse_dates(&body, true).into_iter().map(|(d, _)| d).filter(|d| *d <= ref_today));
+    let body = lines[fm_end.min(lines.len())..]
+        .iter()
+        .filter(|l| !chunking::open_marker_match(l))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    candidates.extend(
+        chunking::parse_dates(&body, true)
+            .into_iter()
+            .map(|(d, _)| d)
+            .filter(|d| *d <= ref_today),
+    );
     if let Some(m) = candidates.iter().max() {
         return Some(*m);
     }
@@ -171,11 +238,17 @@ pub struct HealthReport {
 fn read_text_lossy(path: &Path) -> std::io::Result<String> {
     // Python `read_text()` uses universal newlines, so CRLF counts as one character.
     let raw = std::fs::read(path)?;
-    Ok(String::from_utf8_lossy(&raw).replace("\r\n", "\n").replace('\r', "\n"))
+    Ok(String::from_utf8_lossy(&raw)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n"))
 }
 
 /// Read-only Muse memory health metrics (context budget + consolidation lag).
-pub fn collect_health(cfg: &AppConfig, today: Option<NaiveDate>, files: Option<&[PathBuf]>) -> Result<HealthReport> {
+pub fn collect_health(
+    cfg: &AppConfig,
+    today: Option<NaiveDate>,
+    files: Option<&[PathBuf]>,
+) -> Result<HealthReport> {
     let ref_today = today.unwrap_or_else(ack::today_local);
     let budget = cfg.context_budget_chars;
     let mut warnings: Vec<String> = vec![];
@@ -198,7 +271,11 @@ pub fn collect_health(cfg: &AppConfig, today: Option<NaiveDate>, files: Option<&
         let text = read_text_lossy(cp)?;
         let n_chars = text.chars().count();
         let n_bytes = std::fs::metadata(cp)?.len();
-        let ratio = if budget > 0 { ((n_chars as f64 / budget as f64) * 1000.0).round() / 1000.0 } else { 0.0 };
+        let ratio = if budget > 0 {
+            ((n_chars as f64 / budget as f64) * 1000.0).round() / 1000.0
+        } else {
+            0.0
+        };
         let rel = chunking::rel_display(cp, Some(&cfg.root));
         let status = if n_chars > budget {
             warnings.push(format!(
@@ -214,7 +291,14 @@ pub fn collect_health(cfg: &AppConfig, today: Option<NaiveDate>, files: Option<&
         } else {
             "ok"
         };
-        context_rows.push(ContextFileRow { path: rel, chars: n_chars, bytes: n_bytes, budget_chars: budget, ratio, status: status.into() });
+        context_rows.push(ContextFileRow {
+            path: rel,
+            chars: n_chars,
+            bytes: n_bytes,
+            budget_chars: budget,
+            ratio,
+            status: status.into(),
+        });
     }
 
     let all_files: Vec<PathBuf> = match files {
@@ -232,7 +316,10 @@ pub fn collect_health(cfg: &AppConfig, today: Option<NaiveDate>, files: Option<&
         let rel = chunking::rel_display(p, Some(&cfg.root));
         match chunking::classify_tier(&rel, mem_file_rel.as_deref(), mem_dir_rel.as_deref()) {
             "daily" => {
-                if let Some(d) = chunking::extract_path_date(p).and_then(|s| ack::parse_iso_date(&s)).filter(|d| *d <= ref_today) {
+                if let Some(d) = chunking::extract_path_date(p)
+                    .and_then(|s| ack::parse_iso_date(&s))
+                    .filter(|d| *d <= ref_today)
+                {
                     daily_dates.push(d);
                 }
             }
@@ -259,7 +346,8 @@ pub fn collect_health(cfg: &AppConfig, today: Option<NaiveDate>, files: Option<&
     let lagging = latest_curated.is_some()
         && lag_days >= cfg.consolidation_lag_days
         && daily_since as i64 >= cfg.consolidation_min_daily;
-    let no_baseline = latest_curated.is_none() && daily_dates.len() as i64 >= cfg.consolidation_min_daily;
+    let no_baseline =
+        latest_curated.is_none() && daily_dates.len() as i64 >= cfg.consolidation_min_daily;
     let cons_status = if lagging && let Some(lc) = latest_curated {
         warnings.push(format!(
             "consolidation-lag: {daily_since} daily log(s) across {lag_days}d since last MEMORY.md/bank update ({})",
@@ -267,7 +355,10 @@ pub fn collect_health(cfg: &AppConfig, today: Option<NaiveDate>, files: Option<&
         ));
         "lagging"
     } else if no_baseline {
-        warnings.push(format!("consolidation-lag: {} daily log(s) with no MEMORY.md/bank baseline date", daily_dates.len()));
+        warnings.push(format!(
+            "consolidation-lag: {} daily log(s) with no MEMORY.md/bank baseline date",
+            daily_dates.len()
+        ));
         "no_curated_baseline"
     } else {
         "ok"
@@ -295,7 +386,12 @@ pub fn collect_health(cfg: &AppConfig, today: Option<NaiveDate>, files: Option<&
 /// Unified status payload shared by CLI `status` and MCP `memory_status` (keys identical to Python).
 pub fn collect_status(cfg: &AppConfig, check_fts: bool, today: Option<NaiveDate>) -> Result<Value> {
     let files = chunking::target_files(cfg);
-    let total_bytes: u64 = files.iter().filter(|p| p.exists()).filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
+    let total_bytes: u64 = files
+        .iter()
+        .filter(|p| p.exists())
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
     let ref_today = today.unwrap_or_else(ack::today_local);
     let mut warnings: Vec<String> = vec![];
     let (mut idx_err, mut idx_st): (Option<String>, Option<Value>) = (None, None);
@@ -314,18 +410,32 @@ pub fn collect_status(cfg: &AppConfig, check_fts: bool, today: Option<NaiveDate>
     }
     let cache_st = crate::embeddings::inspect_model_cache(cfg)?;
     let str_list = |k: &str| -> Vec<String> {
-        cache_st.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+        cache_st
+            .get(k)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
     };
     let (missing, residue) = (str_list("missing"), str_list("residue"));
     if !missing.is_empty() {
         warnings.push(format!("model-cache missing: {}", missing.join(", ")));
     }
     if !residue.is_empty() {
-        warnings.push(format!("model-cache residue detected: {}", residue.join(", ")));
+        warnings.push(format!(
+            "model-cache residue detected: {}",
+            residue.join(", ")
+        ));
     }
     let ack_info = match ack::load_acks(&cfg.lint_ack_file(), true) {
         Ok(acks) => {
-            let act = acks.values().filter(|e| ack::is_ack_active(e, ref_today)).count();
+            let act = acks
+                .values()
+                .filter(|e| ack::is_ack_active(e, ref_today))
+                .count();
             json!({"ok": true, "active": act, "expired": acks.len() - act})
         }
         Err(e) => {
@@ -334,7 +444,10 @@ pub fn collect_status(cfg: &AppConfig, check_fts: bool, today: Option<NaiveDate>
         }
     };
     if let Some(st) = &idx_st
-        && st.get("over_chunk_limit").and_then(Value::as_bool).unwrap_or(false)
+        && st
+            .get("over_chunk_limit")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     {
         warnings.push(format!(
             "chunk count ({}) exceeds recommended limit ({})",
@@ -416,7 +529,9 @@ pub struct LintOptions<'a> {
 pub fn collect_lint(opts: &LintOptions) -> Result<LintData> {
     let app_cfg = opts.cfg;
     if app_cfg.is_none() && opts.files.is_none() {
-        return Err(Error::invalid("collect_lint requires a config or an explicit file list"));
+        return Err(Error::invalid(
+            "collect_lint requires a config or an explicit file list",
+        ));
     }
     let display_root: Option<&Path> = opts.root.or(app_cfg.map(|c| c.root.as_path()));
     let all_files: Vec<PathBuf> = match (opts.files, app_cfg) {
@@ -425,20 +540,31 @@ pub fn collect_lint(opts: &LintOptions) -> Result<LintData> {
         (None, None) => vec![],
     };
     let file_list: Vec<&PathBuf> = match (opts.files, app_cfg) {
-        (None, Some(c)) => all_files.iter().filter(|p| !is_lint_excluded(p, c, opts.include_bank)).collect(),
+        (None, Some(c)) => all_files
+            .iter()
+            .filter(|p| !is_lint_excluded(p, c, opts.include_bank))
+            .collect(),
         _ => all_files.iter().collect(),
     };
     let today = opts.today.unwrap_or_else(ack::today_local);
     let run_heur = opts.heuristics && !opts.only_open;
-    let (mut excluded_done, mut candidates, mut upcoming_open, mut stale) = (0usize, vec![], vec![], vec![]);
+    let (mut excluded_done, mut candidates, mut upcoming_open, mut stale) =
+        (0usize, vec![], vec![], vec![]);
 
     for p in file_list {
         let rp = chunking::rel_display(p, display_root);
         let lines = chunking::read_note_lines(p)?;
-        let ctx_date = p.file_name().and_then(|n| n.to_str()).and_then(chunking::daily_file_date);
+        let ctx_date = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(chunking::daily_file_date);
         let path_date = ctx_date.map(iso).or_else(|| chunking::extract_path_date(p));
         let fm_end = chunking::frontmatter_end_line(&lines);
-        let fm_date = if fm_end > 0 { chunking::extract_frontmatter_date(&lines[..fm_end], false) } else { None };
+        let fm_date = if fm_end > 0 {
+            chunking::extract_frontmatter_date(&lines[..fm_end], false)
+        } else {
+            None
+        };
 
         for c in ack::iter_line_ack_contexts(&lines) {
             let line = c.line.as_str();
@@ -449,7 +575,10 @@ pub fn collect_lint(opts: &LintOptions) -> Result<LintData> {
                 excluded_done += 1;
                 continue;
             }
-            let doc_date = path_date.clone().or_else(|| chunking::extract_heading_date(&c.heading_path)).or_else(|| fm_date.clone());
+            let doc_date = path_date
+                .clone()
+                .or_else(|| chunking::extract_heading_date(&c.heading_path))
+                .or_else(|| fm_date.clone());
             let base = LintRecord {
                 ack_id: ack::ack_key(&rp, line, Some(&c.heading_path), c.occurrence)?,
                 path: rp.clone(),
@@ -473,17 +602,30 @@ pub fn collect_lint(opts: &LintOptions) -> Result<LintData> {
                     if dl <= today {
                         let is_today = dl == today;
                         candidates.push(LintRecord {
-                            kind: if is_today { "open_today" } else { "open_overdue" }.into(),
+                            kind: if is_today {
+                                "open_today"
+                            } else {
+                                "open_overdue"
+                            }
+                            .into(),
                             priority: Some(0),
                             date: Some(dl),
-                            why: format!("⏳ OPEN {} ({})", if is_today { "due today" } else { "overdue" }, iso(dl)),
+                            why: format!(
+                                "⏳ OPEN {} ({})",
+                                if is_today { "due today" } else { "overdue" },
+                                iso(dl)
+                            ),
                             ..base
                         });
                     } else {
                         upcoming_open.push(LintRecord {
                             kind: "upcoming_open".into(),
                             date: Some(dl),
-                            why: format!("⏳ OPEN (due {}, {}d left)", iso(dl), (dl - today).num_days()),
+                            why: format!(
+                                "⏳ OPEN (due {}, {}d left)",
+                                iso(dl),
+                                (dl - today).num_days()
+                            ),
                             ..base
                         });
                     }
@@ -508,7 +650,11 @@ pub fn collect_lint(opts: &LintOptions) -> Result<LintData> {
                 continue;
             }
             let clean_dated = chunking::parse_dates(line, true);
-            let clean_past: Vec<(NaiveDate, usize)> = clean_dated.iter().copied().filter(|(d, _)| *d < today).collect();
+            let clean_past: Vec<(NaiveDate, usize)> = clean_dated
+                .iter()
+                .copied()
+                .filter(|(d, _)| *d < today)
+                .collect();
             if !clean_past.is_empty() && PENDING_RE.is_match(line) {
                 if is_completed_line(line, 0) {
                     excluded_done += 1;
@@ -517,21 +663,37 @@ pub fn collect_lint(opts: &LintOptions) -> Result<LintData> {
                 let chars: Vec<char> = line.chars().collect();
                 let near = clean_past.iter().any(|(_, pos)| {
                     let pc = char_idx(line, *pos);
-                    let slice: String = chars[pc.saturating_sub(40).min(chars.len())..(pc + 40).min(chars.len())].iter().collect();
+                    let slice: String = chars
+                        [pc.saturating_sub(40).min(chars.len())..(pc + 40).min(chars.len())]
+                        .iter()
+                        .collect();
                     let low = slice.to_lowercase();
                     DEADLINE_WORDS.iter().any(|w| low.contains(w))
                 });
                 let d_min = clean_past.iter().map(|(d, _)| *d).min().unwrap_or(today);
                 candidates.push(LintRecord {
-                    kind: if near { "heuristic_deadline" } else { "heuristic_pending" }.into(),
+                    kind: if near {
+                        "heuristic_deadline"
+                    } else {
+                        "heuristic_pending"
+                    }
+                    .into(),
                     priority: Some(if near { 2 } else { 3 }),
                     date: Some(d_min),
-                    why: format!("Past date {} + pending wording{}", iso(d_min), if near { " (deadline nearby)" } else { "" }),
+                    why: format!(
+                        "Past date {} + pending wording{}",
+                        iso(d_min),
+                        if near { " (deadline nearby)" } else { "" }
+                    ),
                     ..base
                 });
                 continue;
             }
-            let obs = clean_dated.iter().map(|(d, _)| *d).filter(|d| *d <= today).max();
+            let obs = clean_dated
+                .iter()
+                .map(|(d, _)| *d)
+                .filter(|d| *d <= today)
+                .max();
             let reference = match (ctx_date, obs) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
@@ -554,15 +716,29 @@ pub fn collect_lint(opts: &LintOptions) -> Result<LintData> {
         }
     }
 
-    candidates.sort_by_key(|c: &LintRecord| (c.priority.unwrap_or(99), c.date.unwrap_or(NaiveDate::MAX), c.doc_date.clone().unwrap_or_default(), c.path.clone(), c.line));
-    upcoming_open.sort_by_key(|c: &LintRecord| (c.date.unwrap_or(NaiveDate::MAX), c.path.clone(), c.line));
+    candidates.sort_by_key(|c: &LintRecord| {
+        (
+            c.priority.unwrap_or(99),
+            c.date.unwrap_or(NaiveDate::MAX),
+            c.doc_date.clone().unwrap_or_default(),
+            c.path.clone(),
+            c.line,
+        )
+    });
+    upcoming_open
+        .sort_by_key(|c: &LintRecord| (c.date.unwrap_or(NaiveDate::MAX), c.path.clone(), c.line));
     let health = match app_cfg {
         Some(c) => Some(collect_health(c, Some(today), Some(&all_files))?),
         None => None,
     };
     let data = LintData {
         today,
-        mode: if run_heur { "heuristics" } else { "conventions" }.into(),
+        mode: if run_heur {
+            "heuristics"
+        } else {
+            "conventions"
+        }
+        .into(),
         only_open: opts.only_open,
         excluded_done,
         acked_count: 0,
@@ -577,18 +753,31 @@ pub fn collect_lint(opts: &LintOptions) -> Result<LintData> {
     let resolved_ack: Option<PathBuf> = if opts.no_ack {
         None
     } else {
-        opts.ack_file.map(Path::to_path_buf).or_else(|| app_cfg.map(|c| c.lint_ack_file()))
+        opts.ack_file
+            .map(Path::to_path_buf)
+            .or_else(|| app_cfg.map(|c| c.lint_ack_file()))
     };
     match resolved_ack {
-        Some(f) => Ok(ack::apply_acks(data, &ack::load_acks(&f, false)?, Some(today))),
+        Some(f) => Ok(ack::apply_acks(
+            data,
+            &ack::load_acks(&f, false)?,
+            Some(today),
+        )),
         None => Ok(data),
     }
 }
 
 fn select_items(data: &LintData, only_action: bool, only_open: bool) -> Vec<&LintRecord> {
-    let items: Vec<&LintRecord> = data.candidates.iter().filter(|c| !only_open || c.kind.starts_with("open_")).collect();
+    let items: Vec<&LintRecord> = data
+        .candidates
+        .iter()
+        .filter(|c| !only_open || c.kind.starts_with("open_"))
+        .collect();
     if only_action && (data.mode == "conventions" || only_open) {
-        items.into_iter().filter(|c| c.priority.unwrap_or(99) == 0).collect()
+        items
+            .into_iter()
+            .filter(|c| c.priority.unwrap_or(99) == 0)
+            .collect()
     } else {
         items
     }
@@ -617,7 +806,12 @@ pub fn render_lint_json(data: &LintData, only_action: bool, only_open: bool) -> 
     let stale: &[LintRecord] = if only_open { &[] } else { &data.stale };
     let selected = select_items(data, only_action, only_open);
     let cands = &data.candidates;
-    let count_kind = |kinds: &[&str]| cands.iter().filter(|c| kinds.contains(&c.kind.as_str())).count();
+    let count_kind = |kinds: &[&str]| {
+        cands
+            .iter()
+            .filter(|c| kinds.contains(&c.kind.as_str()))
+            .count()
+    };
     let mut payload = json!({
         "today": iso(data.today),
         "mode": data.mode,
@@ -637,7 +831,12 @@ pub fn render_lint_json(data: &LintData, only_action: bool, only_open: bool) -> 
         "items": selected.iter().map(|c| ser_record(c, true)).collect::<Vec<_>>(),
     });
     if !only_action {
-        payload["upcoming_open"] = Value::Array(data.upcoming_open.iter().map(|u| ser_record(u, false)).collect());
+        payload["upcoming_open"] = Value::Array(
+            data.upcoming_open
+                .iter()
+                .map(|u| ser_record(u, false))
+                .collect(),
+        );
         payload["stale"] = Value::Array(
             stale
                 .iter()
@@ -669,7 +868,10 @@ fn push_section(out: &mut Vec<String>, title: &str, rows: &[&LintRecord]) {
     }
     for r in rows {
         let snippet: String = r.text.trim().chars().take(200).collect();
-        out.push(format!("- `{}:{}` [{}] — {}\n  > {}", r.path, r.line, r.ack_id, r.why, snippet));
+        out.push(format!(
+            "- `{}:{}` [{}] — {}\n  > {}",
+            r.path, r.line, r.ack_id, r.why, snippet
+        ));
     }
     out.push(String::new());
 }
@@ -679,38 +881,88 @@ pub fn render_lint_report(data: &LintData, only_action: bool, only_open: bool) -
     let mode = data.mode.as_str();
     let cands = &data.candidates;
     let upcoming: Vec<&LintRecord> = data.upcoming_open.iter().collect();
-    let stale: Vec<&LintRecord> = if only_open { vec![] } else { data.stale.iter().collect() };
+    let stale: Vec<&LintRecord> = if only_open {
+        vec![]
+    } else {
+        data.stale.iter().collect()
+    };
     let selected = select_items(data, only_action, only_open);
-    let count_kind = |kinds: &[&str]| cands.iter().filter(|c| kinds.contains(&c.kind.as_str())).count();
+    let count_kind = |kinds: &[&str]| {
+        cands
+            .iter()
+            .filter(|c| kinds.contains(&c.kind.as_str()))
+            .count()
+    };
     let mut out: Vec<String> = vec![
-        format!("# muse-memory lint report ({} / mode={mode})", iso(data.today)),
+        format!(
+            "# muse-memory lint report ({} / mode={mode})",
+            iso(data.today)
+        ),
         String::new(),
-        format!("- ⏳ OPEN overdue / due today: {}", count_kind(&["open_overdue", "open_today"])),
-        format!("- ⏳ OPEN no deadline: {}", count_kind(&["open_no_deadline"])),
+        format!(
+            "- ⏳ OPEN overdue / due today: {}",
+            count_kind(&["open_overdue", "open_today"])
+        ),
+        format!(
+            "- ⏳ OPEN no deadline: {}",
+            count_kind(&["open_no_deadline"])
+        ),
         format!("- ⏳ OPEN upcoming: {}", upcoming.len()),
     ];
     if mode == "heuristics" && !only_open {
-        let n_heur = cands.iter().filter(|c| c.kind.starts_with("heuristic_")).count();
-        out.push(format!("- Heuristic candidates: {n_heur} / Stale candidates: {}", stale.len()));
+        let n_heur = cands
+            .iter()
+            .filter(|c| c.kind.starts_with("heuristic_"))
+            .count();
+        out.push(format!(
+            "- Heuristic candidates: {n_heur} / Stale candidates: {}",
+            stale.len()
+        ));
     }
     if data.acked_count > 0 {
         out.push(format!("- Suppressed by lint-ack: {}", data.acked_count));
     }
     out.push(String::new());
 
-    let of_kind = |kinds: &[&str]| -> Vec<&LintRecord> { selected.iter().copied().filter(|c| kinds.contains(&c.kind.as_str())).collect() };
-    push_section(&mut out, "## 1. ⏳ OPEN — Overdue / Due Today", &of_kind(&["open_overdue", "open_today"]));
-    let heur: Vec<&LintRecord> = selected.iter().copied().filter(|c| c.kind.starts_with("heuristic_")).collect();
+    let of_kind = |kinds: &[&str]| -> Vec<&LintRecord> {
+        selected
+            .iter()
+            .copied()
+            .filter(|c| kinds.contains(&c.kind.as_str()))
+            .collect()
+    };
+    push_section(
+        &mut out,
+        "## 1. ⏳ OPEN — Overdue / Due Today",
+        &of_kind(&["open_overdue", "open_today"]),
+    );
+    let heur: Vec<&LintRecord> = selected
+        .iter()
+        .copied()
+        .filter(|c| c.kind.starts_with("heuristic_"))
+        .collect();
     if !only_action {
-        push_section(&mut out, "## 2. ⏳ OPEN — No Deadline", &of_kind(&["open_no_deadline"]));
+        push_section(
+            &mut out,
+            "## 2. ⏳ OPEN — No Deadline",
+            &of_kind(&["open_no_deadline"]),
+        );
         if !upcoming.is_empty() {
             push_section(&mut out, "## 3. ⏳ OPEN — Upcoming (Reference)", &upcoming);
         }
         if !heur.is_empty() {
-            push_section(&mut out, "## 4. Heuristic Candidates (Historical Review)", &heur);
+            push_section(
+                &mut out,
+                "## 4. Heuristic Candidates (Historical Review)",
+                &heur,
+            );
         }
         if !stale.is_empty() {
-            push_section(&mut out, "## 5. Stale Candidates (Context >=30d Old + Ongoing Wording)", &stale);
+            push_section(
+                &mut out,
+                "## 5. Stale Candidates (Context >=30d Old + Ongoing Wording)",
+                &stale,
+            );
         }
     } else if !heur.is_empty() {
         push_section(&mut out, "## 2. Heuristic Candidates", &heur);
@@ -733,12 +985,30 @@ mod tests {
 
     #[test]
     fn completion_logic_protects_negations() {
-        assert!(is_completed_line("- 2026-10-10 の件は送信済みで完了しました。", 0));
-        assert!(!is_completed_line("- 2026-10-10 までに提出予定（未完了）", 0));
-        assert!(!is_completed_line("- Beacon checklist NOT DONE yet (waiting on Alex)", 0));
-        assert!(!is_completed_line("Audit report is not yet completed (pending review)", 0));
-        assert!(is_completed_line("Harbor invoice was submitted and closed.", 0));
-        assert!(!is_completed_line("- 2026-10-10 の件はまだ送信していないので未確認", 0));
+        assert!(is_completed_line(
+            "- 2026-10-10 の件は送信済みで完了しました。",
+            0
+        ));
+        assert!(!is_completed_line(
+            "- 2026-10-10 までに提出予定（未完了）",
+            0
+        ));
+        assert!(!is_completed_line(
+            "- Beacon checklist NOT DONE yet (waiting on Alex)",
+            0
+        ));
+        assert!(!is_completed_line(
+            "Audit report is not yet completed (pending review)",
+            0
+        ));
+        assert!(is_completed_line(
+            "Harbor invoice was submitted and closed.",
+            0
+        ));
+        assert!(!is_completed_line(
+            "- 2026-10-10 の件はまだ送信していないので未確認",
+            0
+        ));
     }
 
     #[test]

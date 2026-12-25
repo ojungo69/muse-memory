@@ -22,9 +22,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Invalid(m) | Error::Schema(m) | Error::AckLoad(m) | Error::NotFound(m) | Error::Other(m) => {
-                f.write_str(m)
-            }
+            Error::Invalid(m)
+            | Error::Schema(m)
+            | Error::AckLoad(m)
+            | Error::NotFound(m)
+            | Error::Other(m) => f.write_str(m),
             Error::Io(e) => write!(f, "{e}"),
             Error::Sqlite(e) => write!(f, "{e}"),
             Error::Json(e) => write!(f, "{e}"),

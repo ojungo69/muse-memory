@@ -5,9 +5,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::NaiveDate;
-use rusqlite::{params_from_iter, Connection, OptionalExtension};
-use serde_json::{json, Value};
-use unicode_general_category::{get_general_category, GeneralCategory};
+use rusqlite::{Connection, OptionalExtension, params_from_iter};
+use serde_json::{Value, json};
+use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::chunking;
@@ -31,8 +31,8 @@ const TRIM_PUNCT: &str = ".,!?;:()[]{}\"'<>、。！？「」『』（）【】�
 const BOUNDARY_SEPS: &str = ".,!?;:()[]{}\"'<>、。！？「」『』（）【】《》“”‘’-_/\\・·—–~";
 const NON_ASCII_GLOB: &str = "*[^\x01-\x7f]*";
 const EN_SHORT_STOPWORDS: &[&str] = &[
-    "a", "an", "as", "at", "be", "by", "do", "he", "if", "in", "is", "it", "me", "my", "no", "of", "on", "or", "so",
-    "to", "up", "us", "we",
+    "a", "an", "as", "at", "be", "by", "do", "he", "if", "in", "is", "it", "me", "my", "no", "of",
+    "on", "or", "so", "to", "up", "us", "we",
 ];
 
 #[derive(Debug, Clone)]
@@ -144,7 +144,9 @@ fn is_punct_sensitive(token: &str) -> bool {
     if is_punct_or_sym(first) || is_punct_or_sym(last) {
         return true;
     }
-    token.chars().any(|c| is_punct_or_sym(c) && c != '\'' && c != '’')
+    token
+        .chars()
+        .any(|c| is_punct_or_sym(c) && c != '\'' && c != '’')
 }
 
 fn is_trim_char(ch: char, chars: &str) -> bool {
@@ -283,12 +285,12 @@ pub fn norm_date(v: &str) -> Result<Option<String>> {
     }
     let bytes = raw.as_bytes();
     let strict_shape = bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-';
-    if strict_shape
-        && let Ok(d) = NaiveDate::parse_from_str(raw, "%Y-%m-%d")
-    {
+    if strict_shape && let Ok(d) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
         return Ok(Some(d.format("%Y-%m-%d").to_string()));
     }
-    Err(Error::invalid(format!("Invalid ISO date: {raw:?} (expected YYYY-MM-DD)")))
+    Err(Error::invalid(format!(
+        "Invalid ISO date: {raw:?} (expected YYYY-MM-DD)"
+    )))
 }
 
 /// Comma-split, lower-cased, validated against `config::VALID_TIERS`.
@@ -324,12 +326,21 @@ fn tier_boost_value(tier: &str) -> f64 {
     }
 }
 
-fn recency_multiplier(tier: &str, doc_date: Option<&str>, ref_today: NaiveDate, half_life_days: f64) -> f64 {
+fn recency_multiplier(
+    tier: &str,
+    doc_date: Option<&str>,
+    ref_today: NaiveDate,
+    half_life_days: f64,
+) -> f64 {
     if tier != "daily" || half_life_days <= 0.0 {
         return 1.0;
     }
-    let Some(ds) = doc_date.filter(|s| !s.is_empty()) else { return 1.0 };
-    let Ok(d) = NaiveDate::parse_from_str(ds, "%Y-%m-%d") else { return 1.0 };
+    let Some(ds) = doc_date.filter(|s| !s.is_empty()) else {
+        return 1.0;
+    };
+    let Ok(d) = NaiveDate::parse_from_str(ds, "%Y-%m-%d") else {
+        return 1.0;
+    };
     let age_days = (ref_today - d).num_days();
     if age_days <= 0 {
         return 1.0;
@@ -342,8 +353,12 @@ fn recency_multiplier(tier: &str, doc_date: Option<&str>, ref_today: NaiveDate, 
 
 pub fn parse_query(query: &str) -> ParsedQuery {
     let mut pq = ParsedQuery::default();
-    let (mut seen_p, mut seen_w, mut seen_s, mut seen_l) =
-        (HashSet::<String>::new(), HashSet::<String>::new(), HashSet::<String>::new(), HashSet::<String>::new());
+    let (mut seen_p, mut seen_w, mut seen_s, mut seen_l) = (
+        HashSet::<String>::new(),
+        HashSet::<String>::new(),
+        HashSet::<String>::new(),
+        HashSet::<String>::new(),
+    );
 
     let mut add_tri = |item: &str| {
         if clen(item) >= 3 && seen_p.insert(item.to_string()) {
@@ -521,7 +536,10 @@ pub fn parse_query(query: &str) -> ParsedQuery {
             }
             let fp = casefold(part);
             for seg in unicode_word_runs(&fp) {
-                if seg.is_ascii() && (1..=2).contains(&seg.len()) && !EN_SHORT_STOPWORDS.contains(&seg) {
+                if seg.is_ascii()
+                    && (1..=2).contains(&seg.len())
+                    && !EN_SHORT_STOPWORDS.contains(&seg)
+                {
                     add_short(seg);
                 }
             }
@@ -538,8 +556,14 @@ fn term_is_substring_mode(term: &str) -> bool {
 }
 
 fn boundary_ok(hay: &str, start: usize, end: usize) -> bool {
-    let left_bad = hay[..start].chars().next_back().is_some_and(is_non_mixed_word_char);
-    let right_bad = hay[end..].chars().next().is_some_and(is_non_mixed_word_char);
+    let left_bad = hay[..start]
+        .chars()
+        .next_back()
+        .is_some_and(is_non_mixed_word_char);
+    let right_bad = hay[end..]
+        .chars()
+        .next()
+        .is_some_and(is_non_mixed_word_char);
     !left_bad && !right_bad
 }
 
@@ -602,7 +626,11 @@ fn escape_like(t: &str) -> String {
 
 fn has_table(conn: &Connection, name: &str) -> Result<bool> {
     Ok(conn
-        .query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", [name], |_| Ok(()))
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            [name],
+            |_| Ok(()),
+        )
         .optional()?
         .is_some())
 }
@@ -644,7 +672,8 @@ fn score_terms_idf(
         Ok(out)
     };
 
-    let like_or = vec!["(text LIKE ? ESCAPE '\\' OR meta LIKE ? ESCAPE '\\')"; terms.len()].join(" OR ");
+    let like_or =
+        vec!["(text LIKE ? ESCAPE '\\' OR meta LIKE ? ESCAPE '\\')"; terms.len()].join(" OR ");
     let mut params = Vec::with_capacity(terms.len() * 2 + 1);
     for t in terms {
         let pat = escape_like(t);
@@ -662,14 +691,22 @@ fn score_terms_idf(
         terms
             .iter()
             .zip(&modes)
-            .map(|(t, &sm)| cs.iter().filter(|(_, ml, tl)| has_term(t, tl, sm) || has_term(t, ml, sm)).count())
+            .map(|(t, &sm)| {
+                cs.iter()
+                    .filter(|(_, ml, tl)| has_term(t, tl, sm) || has_term(t, ml, sm))
+                    .count()
+            })
             .collect()
     };
     let mut df = compute_df(&cands);
 
     if !df.iter().any(|&c| c > 0) && allow_nfkc_fallback {
         if has_table(conn, "chunks_nfkc")? {
-            let n_like = vec!["(n.text_fold LIKE ? ESCAPE '\\' OR n.meta_fold LIKE ? ESCAPE '\\')"; terms.len()].join(" OR ");
+            let n_like = vec![
+                "(n.text_fold LIKE ? ESCAPE '\\' OR n.meta_fold LIKE ? ESCAPE '\\')";
+                terms.len()
+            ]
+            .join(" OR ");
             let mut n_params = Vec::with_capacity(terms.len() * 2 + 1);
             for t in terms {
                 let pat = escape_like(t);
@@ -686,7 +723,8 @@ fn score_terms_idf(
             cands = fetch_folded(&n_sql, &n_params)?;
         } else {
             let mut fb_params = vec![NON_ASCII_GLOB.to_string(), NON_ASCII_GLOB.to_string()];
-            let mut fb_sql = "SELECT id, meta, text FROM chunks WHERE (text GLOB ? OR meta GLOB ?)".to_string();
+            let mut fb_sql =
+                "SELECT id, meta, text FROM chunks WHERE (text GLOB ? OR meta GLOB ?)".to_string();
             if let Some(s) = since_str {
                 fb_sql.push_str(" AND doc_date != '' AND doc_date >= ?");
                 fb_params.push(s.to_string());
@@ -741,9 +779,13 @@ fn query_fts(
     let mut out = HashMap::new();
     let res: rusqlite::Result<()> = match allowed_ids {
         None => (|| {
-            let sql = format!("SELECT rowid, rank FROM {table} WHERE {table} MATCH ? ORDER BY rank LIMIT ?");
+            let sql = format!(
+                "SELECT rowid, rank FROM {table} WHERE {table} MATCH ? ORDER BY rank LIMIT ?"
+            );
             let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map((&fq, lim as i64), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?;
+            let rows = stmt.query_map((&fq, lim as i64), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?))
+            })?;
             for r in rows {
                 let (cid, rank) = r?;
                 out.insert(cid, (-rank).max(0.0));
@@ -751,7 +793,8 @@ fn query_fts(
             Ok(())
         })(),
         Some(allowed) => (|| {
-            let sql = format!("SELECT rowid, rank FROM {table} WHERE {table} MATCH ? ORDER BY rank");
+            let sql =
+                format!("SELECT rowid, rank FROM {table} WHERE {table} MATCH ? ORDER BY rank");
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([&fq], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?;
             for r in rows {
@@ -839,14 +882,20 @@ fn score_literal_terms_normalized(
             }
         }
         if !like_terms.is_empty() {
-            let n_like = vec!["(n.text_fold LIKE ? ESCAPE '\\' OR n.meta_fold LIKE ? ESCAPE '\\')"; like_terms.len()].join(" OR ");
+            let n_like = vec![
+                "(n.text_fold LIKE ? ESCAPE '\\' OR n.meta_fold LIKE ? ESCAPE '\\')";
+                like_terms.len()
+            ]
+            .join(" OR ");
             let mut n_params = Vec::with_capacity(like_terms.len() * 2 + 1);
             for t in &like_terms {
                 let pat = escape_like(t);
                 n_params.push(pat.clone());
                 n_params.push(pat);
             }
-            let mut sql = format!("SELECT c.id FROM chunks_nfkc n JOIN chunks c ON c.id = n.chunk_id WHERE ({n_like})");
+            let mut sql = format!(
+                "SELECT c.id FROM chunks_nfkc n JOIN chunks c ON c.id = n.chunk_id WHERE ({n_like})"
+            );
             if let Some(s) = since_str {
                 sql.push_str(" AND c.doc_date != '' AND c.doc_date >= ?");
                 n_params.push(s.to_string());
@@ -898,7 +947,11 @@ fn score_literal_terms_normalized(
     for (lit, _, flit, sm) in &term_entries {
         let raw_ascii_lit = lit.to_ascii_lowercase();
         let lit_len = clen(lit);
-        let short_hits = if lit_len < 3 { short_matched.get(&casefold(lit)) } else { None };
+        let short_hits = if lit_len < 3 {
+            short_matched.get(&casefold(lit))
+        } else {
+            None
+        };
         let mut matched_rows = Vec::new();
         let mut has_norm_only = false;
         for row in &rows {
@@ -907,7 +960,8 @@ fn score_literal_terms_normalized(
                 matched_rows.push(row);
                 if !has_norm_only {
                     let raw_hit = if lit_len >= 3 {
-                        tx_s.to_ascii_lowercase().contains(&raw_ascii_lit) || m_s.to_ascii_lowercase().contains(&raw_ascii_lit)
+                        tx_s.to_ascii_lowercase().contains(&raw_ascii_lit)
+                            || m_s.to_ascii_lowercase().contains(&raw_ascii_lit)
                     } else {
                         short_hits.is_some_and(|s| s.contains(cid))
                     };
@@ -925,7 +979,9 @@ fn score_literal_terms_normalized(
             if lit_len < 3 && short_hits.is_some_and(|s| s.contains(cid)) {
                 continue;
             }
-            let sc = idf * (count_term(flit, tl, *sm) as f64 + 1.5 * count_term(flit, ml, *sm) as f64).ln_1p();
+            let sc = idf
+                * (count_term(flit, tl, *sm) as f64 + 1.5 * count_term(flit, ml, *sm) as f64)
+                    .ln_1p();
             if sc > 0.0 {
                 *out.entry(*cid).or_insert(0.0) += sc;
             }
@@ -944,7 +1000,11 @@ fn lexical_search(
     allowed_ids: Option<&HashSet<i64>>,
 ) -> Result<(Vec<LexicalRow>, usize)> {
     let pq = parse_query(query);
-    let lim = if !pq.short_terms.is_empty() || !pq.literal_terms.is_empty() { (pool * 4).max(240) } else { pool };
+    let lim = if !pq.short_terms.is_empty() || !pq.literal_terms.is_empty() {
+        (pool * 4).max(240)
+    } else {
+        pool
+    };
     let word_pos = query_fts(conn, "chunks_fts_words", &pq.word_terms, lim, allowed_ids);
     let tri_pos = query_fts(conn, "chunks_fts", &pq.trigram_phrases, lim, allowed_ids);
 
@@ -971,7 +1031,14 @@ fn lexical_search(
         HashMap::new()
     };
     let lit_pos = if !pq.literal_terms.is_empty() {
-        score_literal_terms_normalized(conn, &pq.literal_terms, lim, since_str, allowed_ids, &short_matched)?
+        score_literal_terms_normalized(
+            conn,
+            &pq.literal_terms,
+            lim,
+            since_str,
+            allowed_ids,
+            &short_matched,
+        )?
     } else {
         HashMap::new()
     };
@@ -990,7 +1057,15 @@ fn lexical_search(
         }
     }
     let fallback_pos = if !fallback_terms.is_empty() {
-        score_terms_idf(conn, &fallback_terms, since_str, allowed_ids, true, 1.0, None)?
+        score_terms_idf(
+            conn,
+            &fallback_terms,
+            since_str,
+            allowed_ids,
+            true,
+            1.0,
+            None,
+        )?
     } else {
         HashMap::new()
     };
@@ -1027,7 +1102,14 @@ fn lexical_search(
     };
     let rows = ranked
         .into_iter()
-        .map(|(cid, sc)| (cid, sc, fts_pos.get(&cid).copied().unwrap_or(0.0), short_pos.get(&cid).copied().unwrap_or(0.0)))
+        .map(|(cid, sc)| {
+            (
+                cid,
+                sc,
+                fts_pos.get(&cid).copied().unwrap_or(0.0),
+                short_pos.get(&cid).copied().unwrap_or(0.0),
+            )
+        })
         .collect();
     Ok((rows, n_units))
 }
@@ -1135,8 +1217,12 @@ pub fn hybrid_search_with_spec(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(fold);
-    let ref_today = opts.recency_today.unwrap_or_else(|| chrono::Local::now().date_naive());
-    let hl_days = cfg.map(|c| c.recency_half_life_days).unwrap_or(crate::config::DEFAULT_RECENCY_HALF_LIFE_DAYS);
+    let ref_today = opts
+        .recency_today
+        .unwrap_or_else(|| chrono::Local::now().date_naive());
+    let hl_days = cfg
+        .map(|c| c.recency_half_life_days)
+        .unwrap_or(crate::config::DEFAULT_RECENCY_HALF_LIFE_DAYS);
 
     let mut pending_cache: Option<(String, Vec<f32>)> = None;
     let out = db::read_snapshot(conn, || {
@@ -1147,49 +1233,58 @@ pub fn hybrid_search_with_spec(
             return Ok(vec![]);
         }
 
-        let allowed_ids: Option<HashSet<i64>> =
-            if since_str.is_some() || until_str.is_some() || path_sub.is_some() || tier_set.is_some() {
-                let mut clauses = Vec::new();
-                let mut params = Vec::new();
-                if let Some(s) = &since_str {
-                    clauses.push("doc_date != '' AND doc_date >= ?".to_string());
-                    params.push(s.clone());
+        let allowed_ids: Option<HashSet<i64>> = if since_str.is_some()
+            || until_str.is_some()
+            || path_sub.is_some()
+            || tier_set.is_some()
+        {
+            let mut clauses = Vec::new();
+            let mut params = Vec::new();
+            if let Some(s) = &since_str {
+                clauses.push("doc_date != '' AND doc_date >= ?".to_string());
+                params.push(s.clone());
+            }
+            if let Some(u) = &until_str {
+                clauses.push("doc_date != '' AND doc_date <= ?".to_string());
+                params.push(u.clone());
+            }
+            if let Some(ts) = &tier_set {
+                let ph = vec!["?"; ts.len()].join(",");
+                clauses.push(format!("tier IN ({ph})"));
+                for t in ts {
+                    params.push(t.clone());
                 }
-                if let Some(u) = &until_str {
-                    clauses.push("doc_date != '' AND doc_date <= ?".to_string());
-                    params.push(u.clone());
-                }
-                if let Some(ts) = &tier_set {
-                    let ph = vec!["?"; ts.len()].join(",");
-                    clauses.push(format!("tier IN ({ph})"));
-                    for t in ts {
-                        params.push(t.clone());
-                    }
-                }
-                let sql = if clauses.is_empty() {
-                    "SELECT id, path FROM chunks".to_string()
-                } else {
-                    format!("SELECT id, path FROM chunks WHERE {}", clauses.join(" AND "))
-                };
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(params_from_iter(params.iter()), |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                })?;
-                let mut ids = HashSet::new();
-                for r in rows {
-                    let (cid, p) = r?;
-                    if path_sub.as_ref().is_none_or(|sub| fold(&p).contains(sub)) {
-                        ids.insert(cid);
-                    }
-                }
-                Some(ids)
+            }
+            let sql = if clauses.is_empty() {
+                "SELECT id, path FROM chunks".to_string()
             } else {
-                None
+                format!(
+                    "SELECT id, path FROM chunks WHERE {}",
+                    clauses.join(" AND ")
+                )
             };
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(params.iter()), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            let mut ids = HashSet::new();
+            for r in rows {
+                let (cid, p) = r?;
+                if path_sub.as_ref().is_none_or(|sub| fold(&p).contains(sub)) {
+                    ids.insert(cid);
+                }
+            }
+            Some(ids)
+        } else {
+            None
+        };
 
         let empty_corpus = match &allowed_ids {
             Some(ids) => ids.is_empty(),
-            None => conn.query_row("SELECT 1 FROM chunks LIMIT 1", [], |_| Ok(())).optional()?.is_none(),
+            None => conn
+                .query_row("SELECT 1 FROM chunks LIMIT 1", [], |_| Ok(()))
+                .optional()?
+                .is_none(),
         };
         if empty_corpus {
             return Ok(vec![]);
@@ -1200,7 +1295,8 @@ pub fn hybrid_search_with_spec(
         } else if let Some(raw) = query_emb {
             Some(embeddings::normalize_vector(raw))
         } else {
-            let (vec, hit) = db::get_cached_query_embedding_with_spec(conn, query, spec, cfg, embed_fn, false)?;
+            let (vec, hit) =
+                db::get_cached_query_embedding_with_spec(conn, query, spec, cfg, embed_fn, false)?;
             if !hit {
                 pending_cache = Some((query.to_string(), vec.clone()));
             }
@@ -1208,9 +1304,21 @@ pub fn hybrid_search_with_spec(
         };
 
         let rank_with_pool = |cur_pool: usize| -> Result<(Vec<Value>, bool)> {
-            let (fts_rows, n_units) = lexical_search(conn, query, cur_pool, since_str.as_deref(), allowed_ids.as_ref())?;
+            let (fts_rows, n_units) = lexical_search(
+                conn,
+                query,
+                cur_pool,
+                since_str.as_deref(),
+                allowed_ids.as_ref(),
+            )?;
             let vec_rows = match &qemb {
-                Some(q) if !opts.fts_only => vec_search(conn, q, cur_pool, since_str.as_deref(), allowed_ids.as_ref())?,
+                Some(q) if !opts.fts_only => vec_search(
+                    conn,
+                    q,
+                    cur_pool,
+                    since_str.as_deref(),
+                    allowed_ids.as_ref(),
+                )?,
                 _ => vec![],
             };
             let saturated = fts_rows.len() >= cur_pool || vec_rows.len() >= cur_pool;
@@ -1229,9 +1337,13 @@ pub fn hybrid_search_with_spec(
                 let bms: Vec<f64> = fts_rows.iter().map(|(_, sc, _, _)| sc.max(0.0)).collect();
                 let max_bm = bms.iter().copied().fold(0.0f64, f64::max);
                 let max_bm = if max_bm > 0.0 { max_bm } else { 1.0 };
-                fts_w = HYBRID_FTS_BASE + HYBRID_FTS_SPAN * ((max_bm / n_units as f64) / HYBRID_BM25_TAU).min(1.0);
-                for (rank, (&(cid, _, bm_only, short_idf), &bm_pos)) in fts_rows.iter().zip(&bms).enumerate() {
-                    let contrib = (fts_w * ((1.0 - HYBRID_REL_BM25_MIX) + HYBRID_REL_BM25_MIX * (bm_pos / max_bm)))
+                fts_w = HYBRID_FTS_BASE
+                    + HYBRID_FTS_SPAN * ((max_bm / n_units as f64) / HYBRID_BM25_TAU).min(1.0);
+                for (rank, (&(cid, _, bm_only, short_idf), &bm_pos)) in
+                    fts_rows.iter().zip(&bms).enumerate()
+                {
+                    let contrib = (fts_w
+                        * ((1.0 - HYBRID_REL_BM25_MIX) + HYBRID_REL_BM25_MIX * (bm_pos / max_bm)))
                         / (HYBRID_RRF_K + rank) as f64;
                     *scores.entry(cid).or_insert(0.0) += contrib;
                     if opts.explain {
@@ -1248,7 +1360,8 @@ pub fn hybrid_search_with_spec(
                 let max_sim = sims.iter().copied().fold(0.0f64, f64::max);
                 let max_sim = if max_sim > 0.0 { max_sim } else { 1.0 };
                 for (rank, (&(cid, raw_sim), &sim_pos)) in vec_rows.iter().zip(&sims).enumerate() {
-                    let rel_vec = (1.0 - HYBRID_REL_VEC_MIX) + HYBRID_REL_VEC_MIX * (sim_pos / max_sim);
+                    let rel_vec =
+                        (1.0 - HYBRID_REL_VEC_MIX) + HYBRID_REL_VEC_MIX * (sim_pos / max_sim);
                     let contrib = (HYBRID_VEC_WEIGHT * rel_vec) / (HYBRID_RRF_K + rank) as f64;
                     *scores.entry(cid).or_insert(0.0) += contrib;
                     if opts.explain {
@@ -1298,12 +1411,24 @@ pub fn hybrid_search_with_spec(
                         cid,
                         ChunkRow {
                             path,
-                            heading_path: if hp_raw.is_empty() { heading.clone() } else { hp_raw },
+                            heading_path: if hp_raw.is_empty() {
+                                heading.clone()
+                            } else {
+                                hp_raw
+                            },
                             heading,
-                            doc_date: if dd_raw.is_empty() { None } else { Some(dd_raw) },
+                            doc_date: if dd_raw.is_empty() {
+                                None
+                            } else {
+                                Some(dd_raw)
+                            },
                             start_line: sl_u,
                             end_line: el_u,
-                            tier: if tr_raw.is_empty() { "other".to_string() } else { tr_raw },
+                            tier: if tr_raw.is_empty() {
+                                "other".to_string()
+                            } else {
+                                tr_raw
+                            },
                             text,
                         },
                     ))
@@ -1317,7 +1442,11 @@ pub fn hybrid_search_with_spec(
             let mut boosted: Vec<(i64, f64, f64, f64, f64)> = Vec::with_capacity(scores.len());
             for (cid, raw_rrf) in scores {
                 let Some(r) = by_id.get(&cid) else { continue };
-                let t_b = if opts.tier_boost { tier_boost_value(&r.tier) } else { 1.0 };
+                let t_b = if opts.tier_boost {
+                    tier_boost_value(&r.tier)
+                } else {
+                    1.0
+                };
                 let r_b = if opts.recency {
                     recency_multiplier(&r.tier, r.doc_date.as_deref(), ref_today, hl_days)
                 } else {
@@ -1384,7 +1513,8 @@ pub fn hybrid_search_with_spec(
         if opts.max_per_file.is_some() && res.len() < opts.limit && saturated {
             let total_cands: usize = match &allowed_ids {
                 Some(ids) => ids.len(),
-                None => conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get::<_, i64>(0))? as usize,
+                None => conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get::<_, i64>(0))?
+                    as usize,
             };
             if total_cands > pool {
                 (res, _) = rank_with_pool(total_cands)?;
