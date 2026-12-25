@@ -5,6 +5,7 @@ use std::path::Path;
 
 use chrono::NaiveDate;
 use mboost::config::{self, AppConfig, LoadOpts};
+use mboost::db::{self, IndexOptions};
 use mboost::doctor::{self, DoctorOptions, DoctorReport, Finding};
 use serde_json::Value;
 
@@ -655,4 +656,167 @@ fn wiki_links_require_path_component_boundary() {
         !msgs.iter().any(|m| m.contains("[[otherpeople/alex]]")),
         "{msgs:#?}"
     );
+}
+
+#[test]
+fn semantic_duplicate_detection_cross_language_and_redacted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = clean_vault(tmp.path());
+    let secret = gh_token();
+    write(
+        &root.join("memory/deploy-en.md"),
+        "---\nupdated: 2026-12-07\n---\n# Deploy Policy\nAlways run the staging smoke suite before promoting production release artifacts.\n",
+    );
+    write(
+        &root.join("memory/deploy-ja.md"),
+        &format!(
+            "---\nupdated: 2026-12-07\n---\n# デプロイ方針\n本番リリース前にステージングのスモークテストを必ず実行する。認証トークン {secret} は手順確認用のメモに記載されている。\n"
+        ),
+    );
+    let cfg = cfg_for(&root, tmp.path(), |_| {});
+    let dim = cfg.model_spec().unwrap().dim;
+    let embed_fn = |texts: &[String]| -> mboost::error::Result<Vec<Vec<f32>>> {
+        Ok(texts
+            .iter()
+            .map(|t| {
+                let mut v = vec![0.0f32; dim];
+                if t.contains("staging smoke suite") {
+                    v[0] = 1.0;
+                } else if t.contains("スモークテスト") {
+                    // ~0.99 cosine with deploy-en, ~0% 3-gram overlap
+                    v[0] = 0.99;
+                    v[1] = 0.14106736;
+                } else if t.contains("Prefers concise") {
+                    v[2] = 1.0;
+                } else {
+                    v[3] = 1.0;
+                }
+                v
+            })
+            .collect())
+    };
+    db::index_files(&IndexOptions {
+        cfg: &cfg,
+        full: true,
+        verbose: false,
+        refresh_only: false,
+        fts_only: false,
+        embed_fn: Some(&embed_fn),
+    })
+    .unwrap();
+
+    // use_index: false must not report cross-language semantic duplicates.
+    let without_idx = doctor::run_doctor(
+        &cfg,
+        &DoctorOptions {
+            use_index: false,
+            ..opts()
+        },
+    )
+    .unwrap();
+    let sem_off: Vec<_> = in_cat(&without_idx, "duplicates_and_dormant")
+        .into_iter()
+        .filter(|f| f.message.contains("semantic duplicate"))
+        .collect();
+    assert!(sem_off.is_empty(), "{sem_off:#?}");
+
+    // use_index: true detects semantic duplicate and redacts embedded secret in preview.
+    let with_idx = doctor::run_doctor(
+        &cfg,
+        &DoctorOptions {
+            use_index: true,
+            ..opts()
+        },
+    )
+    .unwrap();
+    let sem_on: Vec<_> = in_cat(&with_idx, "duplicates_and_dormant")
+        .into_iter()
+        .filter(|f| f.message.contains("semantic duplicate"))
+        .collect();
+    assert_eq!(sem_on.len(), 1, "{:#?}", with_idx.findings);
+    assert_eq!(sem_on[0].severity, "info");
+    assert!(
+        sem_on[0].message.contains("% cosine"),
+        "{}",
+        sem_on[0].message
+    );
+    assert!(
+        !sem_on[0].message.contains(&secret),
+        "raw secret leaked into semantic duplicate preview: {}",
+        sem_on[0].message
+    );
+    assert!(
+        sem_on[0].message.contains("REDACTED"),
+        "expected redacted placeholder in preview: {}",
+        sem_on[0].message
+    );
+
+    // Higher threshold filters out the ~0.99 pair.
+    let strict = doctor::run_doctor(
+        &cfg,
+        &DoctorOptions {
+            use_index: true,
+            similarity_threshold: 0.999,
+            ..opts()
+        },
+    )
+    .unwrap();
+    assert!(
+        in_cat(&strict, "duplicates_and_dormant")
+            .iter()
+            .all(|f| !f.message.contains("semantic duplicate"))
+    );
+}
+
+#[test]
+fn semantic_duplicate_gracefully_skips_fts_only_missing_and_corrupt_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = clean_vault(tmp.path());
+    let cfg = cfg_for(&root, tmp.path(), |_| {});
+
+    // 1. Missing index.db
+    let r_missing = doctor::run_doctor(
+        &cfg,
+        &DoctorOptions {
+            use_index: true,
+            ..opts()
+        },
+    )
+    .unwrap();
+    assert!(r_missing.findings.is_empty(), "{:#?}", r_missing.findings);
+    assert_eq!(r_missing.score, 100);
+
+    // 2. fts-only index (dim=0, empty blobs, zero ONNX)
+    db::index_files(&IndexOptions {
+        cfg: &cfg,
+        full: true,
+        verbose: false,
+        refresh_only: false,
+        fts_only: true,
+        embed_fn: None,
+    })
+    .unwrap();
+    let r_fts = doctor::run_doctor(
+        &cfg,
+        &DoctorOptions {
+            use_index: true,
+            ..opts()
+        },
+    )
+    .unwrap();
+    assert!(r_fts.findings.is_empty(), "{:#?}", r_fts.findings);
+    assert_eq!(r_fts.score, 100);
+
+    // 3. Corrupt index.db
+    std::fs::write(cfg.db_path(), b"not a sqlite database").unwrap();
+    let r_corrupt = doctor::run_doctor(
+        &cfg,
+        &DoctorOptions {
+            use_index: true,
+            ..opts()
+        },
+    )
+    .unwrap();
+    assert!(r_corrupt.findings.is_empty(), "{:#?}", r_corrupt.findings);
+    assert_eq!(r_corrupt.score, 100);
 }

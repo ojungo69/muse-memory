@@ -494,6 +494,7 @@ fn cmd_index(full: bool, cfg: &AppConfig) -> CliResult {
         full,
         verbose: true,
         refresh_only: false,
+        fts_only: false,
         embed_fn: None,
     })
     .map(|_| ())
@@ -603,6 +604,7 @@ fn cmd_search(
                     full: false,
                     verbose: false,
                     refresh_only: true,
+                    fts_only: false,
                     embed_fn: None,
                 })
                 .map_err(|e| {
@@ -1447,6 +1449,7 @@ fn cmd_init(
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: None,
         })
         .map_err(|e| CliExit::err(1, format!("init index error: {e}")))?;

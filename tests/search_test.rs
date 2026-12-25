@@ -78,6 +78,7 @@ fn setup_corpus(
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -1655,6 +1656,7 @@ fn literal_identifiers_beat_word_decoys_empty_index_and_snapshot_autocommit() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&ef),
         },
         &IndexOverrides {
@@ -1691,6 +1693,7 @@ fn literal_identifiers_beat_word_decoys_empty_index_and_snapshot_autocommit() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&ef),
         },
         &IndexOverrides {

@@ -394,6 +394,7 @@ impl<'a> McpServer<'a> {
                 full: false,
                 verbose: false,
                 refresh_only: false,
+                fts_only: false,
                 embed_fn: self.embed_fn,
             })?;
             refreshed = true;
@@ -419,6 +420,7 @@ impl<'a> McpServer<'a> {
                     full: false,
                     verbose: false,
                     refresh_only: true,
+                    fts_only: false,
                     embed_fn: self.embed_fn,
                 })?;
                 refreshed = true;

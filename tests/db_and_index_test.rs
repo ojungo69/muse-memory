@@ -8,8 +8,10 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 use mboost::config::{self, AppConfig, LoadOpts, ModelSpec};
-use mboost::db::{self, IndexOptions, IndexOverrides};
+use mboost::db::{self, FTS_ONLY_MODEL_NAME, IndexOptions, IndexOverrides};
 use mboost::error::Error;
+use mboost::lint;
+use mboost::search::{self, SearchOptions};
 use rusqlite::{Connection, OpenFlags, params};
 use sha2::{Digest, Sha256};
 
@@ -109,6 +111,7 @@ fn full_staged_rebuild_incremental_reuse_and_delete() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -136,6 +139,7 @@ fn full_staged_rebuild_incremental_reuse_and_delete() {
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -162,6 +166,7 @@ fn full_staged_rebuild_incremental_reuse_and_delete() {
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -187,6 +192,7 @@ fn full_staged_rebuild_incremental_reuse_and_delete() {
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -236,6 +242,7 @@ fn schema_and_model_mismatch_auto_rebuild() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_a),
         },
         &IndexOverrides {
@@ -269,6 +276,7 @@ fn schema_and_model_mismatch_auto_rebuild() {
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_b),
         },
         &IndexOverrides {
@@ -315,6 +323,7 @@ fn embed_cache_hit_preservation_corrupt_blob_and_readonly() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -356,6 +365,7 @@ fn embed_cache_hit_preservation_corrupt_blob_and_readonly() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -441,6 +451,7 @@ fn status_detects_staleness_corrupted_fts_and_chunk_limit() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -515,6 +526,7 @@ fn embed_fn_dim_mismatch_and_concurrent_file_lock() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&bad_embed),
         },
         &IndexOverrides {
@@ -574,6 +586,7 @@ fn dual_fts_sync_and_v2_v3_v4_upgrades_with_cache_migration() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -592,6 +605,7 @@ fn dual_fts_sync_and_v2_v3_v4_upgrades_with_cache_migration() {
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -671,6 +685,7 @@ fn dual_fts_sync_and_v2_v3_v4_upgrades_with_cache_migration() {
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&ef_mean),
         },
         &IndexOverrides {
@@ -705,6 +720,7 @@ fn dual_fts_sync_and_v2_v3_v4_upgrades_with_cache_migration() {
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&ef_cls),
         },
         &IndexOverrides {
@@ -736,6 +752,7 @@ fn dual_fts_sync_and_v2_v3_v4_upgrades_with_cache_migration() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&ef_cls),
         },
         &IndexOverrides {
@@ -772,6 +789,7 @@ fn dual_fts_sync_and_v2_v3_v4_upgrades_with_cache_migration() {
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&ef_mean),
         },
         &IndexOverrides {
@@ -828,6 +846,7 @@ fn dual_fts_sync_and_v2_v3_v4_upgrades_with_cache_migration() {
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&ef_mean),
         },
         &IndexOverrides {
@@ -880,6 +899,7 @@ fn full_rebuild_recovers_corrupt_notadb_and_quarantine_helper() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -910,6 +930,7 @@ fn full_rebuild_recovers_corrupt_notadb_and_quarantine_helper() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -928,6 +949,7 @@ fn full_rebuild_recovers_corrupt_notadb_and_quarantine_helper() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -1023,6 +1045,7 @@ fn backup_wal_8k_reader_deadline_and_delete_mode_portability() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -1072,6 +1095,7 @@ fn backup_wal_8k_reader_deadline_and_delete_mode_portability() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -1115,6 +1139,7 @@ fn backup_wal_8k_reader_deadline_and_delete_mode_portability() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -1146,6 +1171,7 @@ fn backup_wal_8k_reader_deadline_and_delete_mode_portability() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -1173,6 +1199,7 @@ fn backup_wal_8k_reader_deadline_and_delete_mode_portability() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -1214,6 +1241,7 @@ fn backup_wal_8k_reader_deadline_and_delete_mode_portability() {
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -1263,6 +1291,7 @@ fn tier_drift_path_alias_dedup_and_refresh_only_mismatch() {
             full: true,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -1288,6 +1317,7 @@ fn tier_drift_path_alias_dedup_and_refresh_only_mismatch() {
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -1328,6 +1358,7 @@ fn tier_drift_path_alias_dedup_and_refresh_only_mismatch() {
             full: false,
             verbose: false,
             refresh_only: false,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -1348,6 +1379,7 @@ fn tier_drift_path_alias_dedup_and_refresh_only_mismatch() {
             full: false,
             verbose: false,
             refresh_only: true,
+            fts_only: false,
             embed_fn: Some(&embed_fn),
         },
         &IndexOverrides {
@@ -1384,5 +1416,346 @@ fn opens_python_created_index_without_false_staleness() {
     assert!(
         !st.is_stale(),
         "unexpected staleness on Python index: {st:?}"
+    );
+}
+
+#[test]
+fn fts_only_index_works_offline_and_supports_dual_fts5_search() {
+    let (_t, base) = tmp();
+    let root = base.join("vault");
+    let mem = root.join("memory");
+    fs::create_dir_all(&mem).unwrap();
+    let empty_cache = base.join("empty-model-cache");
+    fs::create_dir_all(&empty_cache).unwrap();
+
+    let f1 = mem.join("2026-12-01.md");
+    fs::write(
+        &f1,
+        "---\naliases:\n  - kitakaze-ops\n---\n# 運用手順\n北風クラウドの設定手順書を作成した。\n",
+    )
+    .unwrap();
+    let f2 = mem.join("2026-12-02.md");
+    fs::write(&f2, "# Harbour\nPort logistics dispatch checklist.\n").unwrap();
+
+    let cfg = config::load_config(&LoadOpts {
+        root: Some(root.to_string_lossy().into_owned()),
+        model_cache: Some(empty_cache.to_string_lossy().into_owned()),
+        cwd: Some(base.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let summary = db::index_files(&IndexOptions {
+        cfg: &cfg,
+        full: false,
+        verbose: false,
+        refresh_only: false,
+        fts_only: true,
+        embed_fn: None,
+    })
+    .unwrap();
+    assert_eq!(summary.model, FTS_ONLY_MODEL_NAME);
+    assert_eq!(summary.model_key, FTS_ONLY_MODEL_NAME);
+    assert_eq!(summary.dim, 0);
+    assert_eq!(summary.files_indexed, 2);
+    assert!(summary.total_chunks >= 2);
+
+    let conn = db::open_db(&cfg.db_path(), false).unwrap();
+    let meta = db::require_current_schema(&conn, None, false, false).unwrap();
+    assert_eq!(meta.get("schema_version").map(String::as_str), Some("5"));
+    assert_eq!(
+        meta.get("model_name").map(String::as_str),
+        Some(FTS_ONLY_MODEL_NAME)
+    );
+    assert_eq!(meta.get("dim").map(String::as_str), Some("0"));
+    assert_eq!(meta.get("pooling").map(String::as_str), Some("none"));
+
+    let max_blob: i64 = conn
+        .query_row("SELECT MAX(length(embedding)) FROM chunks", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(max_blob, 0, "fts-only chunks must store empty blobs");
+
+    let fts_opts = SearchOptions {
+        fts_only: true,
+        ..Default::default()
+    };
+    let cjk_hits = search::hybrid_search(&conn, "北風クラウド", &fts_opts, &cfg, None).unwrap();
+    assert_eq!(cjk_hits.len(), 1);
+    assert_eq!(cjk_hits[0]["path"], "memory/2026-12-01.md");
+
+    let alias_hits = search::hybrid_search(&conn, "kitakaze-ops", &fts_opts, &cfg, None).unwrap();
+    assert_eq!(alias_hits.len(), 1);
+    assert_eq!(alias_hits[0]["path"], "memory/2026-12-01.md");
+}
+
+#[test]
+fn fts_only_incremental_refresh_handles_edit_and_delete() {
+    let (_t, base) = tmp();
+    let root = base.join("vault");
+    let mem = root.join("memory");
+    fs::create_dir_all(&mem).unwrap();
+    let f1 = mem.join("2026-12-01.md");
+    let f2 = mem.join("2026-12-02.md");
+    fs::write(
+        &f1,
+        "# Alpha\nUnchanged paragraph alpha.\n\n## Beta\nInitial beta text.\n",
+    )
+    .unwrap();
+    fs::write(&f2, "# Gamma\nTemporary gamma note to delete.\n").unwrap();
+
+    let cfg = cfg_for(&root, &base, None, None);
+    let r1 = db::index_files(&IndexOptions {
+        cfg: &cfg,
+        full: false,
+        verbose: false,
+        refresh_only: false,
+        fts_only: true,
+        embed_fn: None,
+    })
+    .unwrap();
+    assert_eq!(r1.files_indexed, 2);
+
+    fs::write(
+        &f1,
+        "# Alpha\nUnchanged paragraph alpha.\n\n## Beta\nUpdated beta with obsidian-signal.\n",
+    )
+    .unwrap();
+    bump_mtime(&f1, 2);
+    fs::remove_file(&f2).unwrap();
+
+    let r2 = db::index_files(&IndexOptions {
+        cfg: &cfg,
+        full: false,
+        verbose: false,
+        refresh_only: false,
+        fts_only: true,
+        embed_fn: None,
+    })
+    .unwrap();
+    assert_eq!(r2.model, FTS_ONLY_MODEL_NAME);
+    assert_eq!(r2.dim, 0);
+    assert_eq!(r2.files_indexed, 1);
+    assert_eq!(r2.files_deleted, 1);
+    assert_eq!(r2.reused_chunks, 1);
+    assert_eq!(r2.new_chunks, 1);
+
+    let conn = db::open_db(&cfg.db_path(), false).unwrap();
+    let fts_opts = SearchOptions {
+        fts_only: true,
+        ..Default::default()
+    };
+    let hit = search::hybrid_search(&conn, "obsidian-signal", &fts_opts, &cfg, None).unwrap();
+    assert_eq!(hit.len(), 1);
+    assert_eq!(hit[0]["path"], "memory/2026-12-01.md");
+    let gone = search::hybrid_search(&conn, "Temporary gamma", &fts_opts, &cfg, None).unwrap();
+    assert!(gone.is_empty());
+}
+
+#[test]
+fn fts_only_refuses_accidental_hybrid_downgrade_and_allows_full_rebuild() {
+    let (_t, base) = tmp();
+    let root = base.join("vault");
+    let mem = root.join("memory");
+    fs::create_dir_all(&mem).unwrap();
+    let f1 = mem.join("2026-12-01.md");
+    fs::write(&f1, "# Hybrid\nVector indexed note.\n").unwrap();
+
+    let cfg = cfg_for(&root, &base, None, None);
+    let spec = dummy_spec(8, "dummy", "example/dummy", "mean");
+    let (_, embed_fn) = dummy_embed(8);
+
+    db::index_files_ext(
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            fts_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            spec: Some(&spec),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Incremental fts_only on hybrid DB must fail without wiping hybrid vectors.
+    let err = db::index_files(&IndexOptions {
+        cfg: &cfg,
+        full: false,
+        verbose: false,
+        refresh_only: false,
+        fts_only: true,
+        embed_fn: None,
+    })
+    .unwrap_err();
+    match &err {
+        Error::Schema(msg) => {
+            assert!(
+                msg.contains("example/dummy") && msg.contains("--full"),
+                "unexpected schema message: {msg}"
+            );
+        }
+        other => panic!("expected Error::Schema, got {other:?}"),
+    }
+    let conn = db::open_db(&cfg.db_path(), false).unwrap();
+    db::require_current_schema(&conn, Some(&spec), true, false).unwrap();
+    let blob_len: i64 = conn
+        .query_row("SELECT length(embedding) FROM chunks LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(blob_len, 32);
+    drop(conn);
+
+    // Explicit --full rebuild to fts-only succeeds offline.
+    let rebuilt = db::index_files(&IndexOptions {
+        cfg: &cfg,
+        full: true,
+        verbose: false,
+        refresh_only: false,
+        fts_only: true,
+        embed_fn: None,
+    })
+    .unwrap();
+    assert_eq!(rebuilt.model, FTS_ONLY_MODEL_NAME);
+    assert_eq!(rebuilt.dim, 0);
+    let conn = db::open_db(&cfg.db_path(), false).unwrap();
+    let meta = db::require_current_schema(&conn, None, false, false).unwrap();
+    assert_eq!(
+        meta.get("model_name").map(String::as_str),
+        Some(FTS_ONLY_MODEL_NAME)
+    );
+    let blob_len: i64 = conn
+        .query_row("SELECT length(embedding) FROM chunks LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(blob_len, 0);
+}
+
+#[test]
+fn fts_only_upgrades_seamlessly_to_hybrid_and_blocks_refresh_only() {
+    let (_t, base) = tmp();
+    let root = base.join("vault");
+    let mem = root.join("memory");
+    fs::create_dir_all(&mem).unwrap();
+    let f1 = mem.join("2026-12-01.md");
+    fs::write(&f1, "# Upgrade\nUpgrade from fts-only to hybrid.\n").unwrap();
+
+    let cfg = cfg_for(&root, &base, None, None);
+    let spec = dummy_spec(8, "dummy", "example/dummy", "mean");
+    let (_, embed_fn) = dummy_embed(8);
+
+    db::index_files(&IndexOptions {
+        cfg: &cfg,
+        full: false,
+        verbose: false,
+        refresh_only: false,
+        fts_only: true,
+        embed_fn: None,
+    })
+    .unwrap();
+
+    // refresh_only: true refuses implicit upgrade and preserves fts-only DB.
+    let err = db::index_files_ext(
+        &IndexOptions {
+            cfg: &cfg,
+            full: false,
+            verbose: false,
+            refresh_only: true,
+            fts_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            spec: Some(&spec),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Schema(_)), "{err:?}");
+
+    // Regular hybrid index_files upgrades via staged full rebuild.
+    let upgraded = db::index_files_ext(
+        &IndexOptions {
+            cfg: &cfg,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            fts_only: false,
+            embed_fn: Some(&embed_fn),
+        },
+        &IndexOverrides {
+            spec: Some(&spec),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(upgraded.model, "example/dummy");
+    assert_eq!(upgraded.dim, 8);
+    let conn = db::open_db(&cfg.db_path(), false).unwrap();
+    db::require_current_schema(&conn, Some(&spec), true, false).unwrap();
+    let blob_len: i64 = conn
+        .query_row("SELECT length(embedding) FROM chunks LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(blob_len, 32);
+}
+
+#[test]
+fn fts_only_status_reports_zero_dim_without_model_cache_missing_warning() {
+    let (_t, base) = tmp();
+    let root = base.join("vault");
+    let mem = root.join("memory");
+    fs::create_dir_all(&mem).unwrap();
+    let empty_cache = base.join("empty-cache");
+    fs::create_dir_all(&empty_cache).unwrap();
+    let f1 = mem.join("2026-12-01.md");
+    fs::write(&f1, "# Status\nOffline fts-only status note.\n").unwrap();
+
+    let cfg = config::load_config(&LoadOpts {
+        root: Some(root.to_string_lossy().into_owned()),
+        model_cache: Some(empty_cache.to_string_lossy().into_owned()),
+        cwd: Some(base.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    db::index_files(&IndexOptions {
+        cfg: &cfg,
+        full: false,
+        verbose: false,
+        refresh_only: false,
+        fts_only: true,
+        embed_fn: None,
+    })
+    .unwrap();
+
+    let idx = db::inspect_index_status(&cfg, std::slice::from_ref(&f1), true).unwrap();
+    assert_eq!(idx["model_name"], FTS_ONLY_MODEL_NAME);
+    assert_eq!(idx["dim"], 0);
+    assert_eq!(idx["pooling"], "none");
+    assert_eq!(idx["fts_ok"], true);
+
+    let st = lint::collect_status(&cfg, true, None).unwrap();
+    assert_eq!(st["index"]["model_name"], FTS_ONLY_MODEL_NAME);
+    assert_eq!(st["index"]["dim"], 0);
+    assert!(
+        !st["model_cache"]["missing"].as_array().unwrap().is_empty(),
+        "model_cache object should remain intact"
+    );
+    let warnings: Vec<&str> = st["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        !warnings.iter().any(|w| w.contains("model-cache missing")),
+        "unexpected model-cache missing warning for fts-only index: {warnings:?}"
     );
 }

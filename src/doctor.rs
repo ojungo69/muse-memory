@@ -21,11 +21,13 @@ use crate::error::Result;
 use crate::lint;
 use crate::redact;
 
-/// Char 3-gram Jaccard threshold for near-duplicate paragraphs (embedding similarity is not used in this release).
+/// Char 3-gram Jaccard threshold for near-duplicate paragraphs.
 pub const NGRAM_JACCARD_THRESHOLD: f64 = 0.8;
 const MIN_DUP_CHARS: usize = 60;
 /// shortcut: duplicate scan is O(n^2) over entries, so it is capped; raise or index when corpora exceed this.
 const MAX_DUP_ENTRIES: usize = 4000;
+/// shortcut: pairwise cosine scan over cached embeddings is O(n^2), so it is capped.
+const MAX_SEMANTIC_CHUNKS: usize = 2000;
 const PENALTY_ERROR: u32 = 15;
 const PENALTY_WARN: u32 = 5;
 const PENALTY_INFO: u32 = 1;
@@ -36,11 +38,11 @@ pub struct DoctorOptions {
     pub today: Option<NaiveDate>,
     /// Also run bloat / duplicate / dormant checks on `bank/` notes (secrets and links always cover them).
     pub include_bank: bool,
-    /// Reserved for embedding-based duplicate detection; the 3-gram path works without the index or ONNX.
+    /// Cosine similarity threshold for cached-embedding duplicate detection when `use_index` is enabled.
     pub similarity_threshold: f64,
     pub dormant_days: i64,
     pub max_entry_chars: usize,
-    /// Reserved: allow cached embeddings for duplicate detection (currently the 3-gram path is always used).
+    /// Also detect cross-file semantic duplicates from cached embeddings in `index.db` (read-only; never invokes ONNX).
     pub use_index: bool,
 }
 
@@ -795,6 +797,11 @@ fn check_duplicates_and_dormant(
         }
     }
 
+    // Optional semantic duplicate pass using cached embeddings from `index.db` (read-only, never invokes ONNX).
+    if opts.use_index {
+        check_semantic_duplicates(cfg, opts, &mut reported, c);
+    }
+
     // Same entity recorded in several notes: older ones may be stale.
     type EntityEntry<'a> = (&'a Doc, usize, Option<NaiveDate>);
     let mut by_entity: BTreeMap<String, Vec<EntityEntry<'_>>> = BTreeMap::new();
@@ -893,6 +900,138 @@ fn check_duplicates_and_dormant(
                 "derived-layer directory `dreams/` is left in the corpus and duplicates source notes".into(),
                 "Delete dreams/ (it is regenerated) or keep it out of the indexed corpus.",
             );
+        }
+    }
+}
+
+struct SemanticChunk {
+    path: String,
+    line: usize,
+    text: String,
+    vec: Vec<f32>,
+}
+
+fn load_semantic_chunks(cfg: &AppConfig, opts: &DoctorOptions) -> Result<Vec<SemanticChunk>> {
+    let db_path = cfg.db_path();
+    if !db_path.exists() {
+        return Ok(Vec::new());
+    }
+    let conn = crate::db::open_db(&db_path, false)?;
+    crate::db::read_snapshot(&conn, || {
+        let meta = crate::db::require_current_schema(&conn, None, false, false)?;
+        let model_name = meta.get("model_name").map(String::as_str).unwrap_or("");
+        if model_name.is_empty() || model_name == crate::db::FTS_ONLY_MODEL_NAME {
+            return Ok(Vec::new());
+        }
+        let dim: usize = meta.get("dim").and_then(|s| s.parse().ok()).unwrap_or(0);
+        let Some(exp_bytes) = dim.checked_mul(4).filter(|&b| b > 0) else {
+            return Ok(Vec::new());
+        };
+
+        let mut stmt =
+            conn.prepare("SELECT path, start_line, text, embedding FROM chunks ORDER BY id")?;
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let path: String = r.get(0)?;
+            if lint::is_lint_excluded(&cfg.root.join(&path), cfg, opts.include_bank) {
+                continue;
+            }
+            let start_line: i64 = r.get(1)?;
+            let text: String = r.get(2)?;
+            if normalize(&text).chars().count() < MIN_DUP_CHARS {
+                continue;
+            }
+            let blob: Vec<u8> = r.get(3)?;
+            if blob.len() != exp_bytes {
+                continue;
+            }
+            let Some(mut vec) = crate::db::blob_to_vec(&blob) else {
+                continue;
+            };
+            if !vec.iter().all(|x| x.is_finite()) {
+                continue;
+            }
+            let norm_sq: f64 = vec.iter().map(|&x| (x as f64) * (x as f64)).sum();
+            if !norm_sq.is_finite() || norm_sq <= 0.0 {
+                continue;
+            }
+            let norm = norm_sq.sqrt();
+            if (norm - 1.0).abs() > 1e-6 {
+                for x in &mut vec {
+                    *x = (*x as f64 / norm) as f32;
+                }
+                if !vec.iter().all(|x| x.is_finite()) {
+                    continue;
+                }
+            }
+            let line = usize::try_from(start_line).unwrap_or(1).max(1);
+            out.push(SemanticChunk {
+                path,
+                line,
+                text,
+                vec,
+            });
+            if out.len() >= MAX_SEMANTIC_CHUNKS {
+                break;
+            }
+        }
+        Ok(out)
+    })
+}
+
+fn redacted_preview(text: &str) -> String {
+    let (red, _) = redact::redact_text(text.trim());
+    let flat = red.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = flat.chars().take(80).collect();
+    if flat.chars().count() > 80 {
+        out.push('…');
+    }
+    out
+}
+
+fn check_semantic_duplicates(
+    cfg: &AppConfig,
+    opts: &DoctorOptions,
+    reported: &mut HashSet<(String, usize)>,
+    c: &mut Collector,
+) {
+    if !opts.similarity_threshold.is_finite() {
+        return;
+    }
+    let Ok(chunks) = load_semantic_chunks(cfg, opts) else {
+        return;
+    };
+    for j in 0..chunks.len() {
+        for i in 0..j {
+            let (a, b) = (&chunks[i], &chunks[j]);
+            if a.path == b.path || reported.contains(&(b.path.clone(), b.line)) {
+                continue;
+            }
+            let cos: f64 = a
+                .vec
+                .iter()
+                .zip(&b.vec)
+                .map(|(&x, &y)| (x as f64) * (y as f64))
+                .sum::<f64>()
+                .clamp(-1.0, 1.0);
+            if cos >= opts.similarity_threshold {
+                reported.insert((b.path.clone(), b.line));
+                c.add(
+                    "duplicates_and_dormant",
+                    "info",
+                    &b.path,
+                    Some(b.line),
+                    format!(
+                        "semantic duplicate ({:.0}% cosine) of `{}:{}`: \"{}\"",
+                        cos * 100.0,
+                        a.path,
+                        a.line,
+                        redacted_preview(&b.text),
+                    ),
+                    "Keep one canonical copy and merge or link to it from the other note.",
+                );
+            }
         }
     }
 }

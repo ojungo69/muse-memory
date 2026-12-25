@@ -260,6 +260,7 @@ fn examples_corpus_cli_end_to_end() {
         full: false,
         verbose: false,
         refresh_only: false,
+        fts_only: false,
         embed_fn: Some(&fake_embed_384),
     })
     .unwrap();
@@ -761,6 +762,7 @@ fn cli_init_connect_redact_global_flags_and_alias_binary() {
         full: false,
         verbose: false,
         refresh_only: false,
+        fts_only: false,
         embed_fn: Some(&fake_embed_384),
     })
     .unwrap();

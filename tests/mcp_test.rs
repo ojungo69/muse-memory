@@ -75,6 +75,7 @@ fn setup_corpus(tmp: &Path) -> AppConfig {
         full: false,
         verbose: false,
         refresh_only: false,
+        fts_only: false,
         embed_fn: Some(&fake_embed_384),
     })
     .unwrap();
@@ -319,6 +320,7 @@ fn mcp_default_on_secret_redaction_and_doctor_masking() {
         full: false,
         verbose: false,
         refresh_only: false,
+        fts_only: false,
         embed_fn: Some(&fake_embed_384),
     })
     .unwrap();
