@@ -3,9 +3,9 @@
 //! Port of Python `mboost/retrieve.py`.
 //!
 //! Symlink policy: the target is first resolved with `realpath` and must lie inside the configured corpus. The final
-//! read then opens the resolved file and refuses it when the path is (or became) a symlink or when the opened file
-//! is not the file at that path (`lstat` + `dev`/`ino` comparison). This is libc-free and equivalent to Python's
-//! `O_NOFOLLOW` open for the replaced-final-component race.
+//! read opens the resolved file with `O_NOFOLLOW` (`0x100` on macOS, `0o400000` on Linux, libc-free via
+//! `OpenOptionsExt::custom_flags`) and also verifies `lstat` + `fstat` (`dev`/`ino`), matching Python's `O_NOFOLLOW`
+//! semantics and preventing TOCTOU symlink-replacement races.
 
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -110,10 +110,10 @@ pub fn parse_target(target: &str) -> Result<(String, Option<usize>, Option<usize
 }
 
 fn expanduser(raw: &str) -> PathBuf {
-    if raw == "~" || raw.starts_with("~/") {
-        if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-            return PathBuf::from(home).join(raw[1..].trim_start_matches('/'));
-        }
+    if (raw == "~" || raw.starts_with("~/"))
+        && let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty())
+    {
+        return PathBuf::from(home).join(raw[1..].trim_start_matches('/'));
     }
     PathBuf::from(raw)
 }
@@ -125,7 +125,26 @@ fn read_lines_nofollow(path: &Path) -> Result<Vec<String>> {
     if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err(refuse());
     }
-    let mut file = std::fs::File::open(path)?;
+    let mut oo = std::fs::OpenOptions::new();
+    oo.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        oo.custom_flags(0x100); // O_NOFOLLOW on macOS
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        oo.custom_flags(0o400000); // O_NOFOLLOW on Linux
+    }
+    let mut file = match oo.open(path) {
+        Ok(f) => f,
+        #[cfg(target_os = "macos")]
+        Err(e) if e.raw_os_error() == Some(62) => return Err(refuse()), // ELOOP
+        #[cfg(target_os = "linux")]
+        Err(e) if e.raw_os_error() == Some(40) => return Err(refuse()), // ELOOP
+        Err(e) => return Err(e.into()),
+    };
     let (opened, at_path) = (file.metadata()?, std::fs::symlink_metadata(path)?);
     if at_path.file_type().is_symlink() || opened.dev() != at_path.dev() || opened.ino() != at_path.ino() {
         return Err(refuse());

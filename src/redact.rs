@@ -81,7 +81,7 @@ static PATTERNS: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
         pat("slack_token", r"\bxox[baprs]-[A-Za-z0-9\-]{10,}", Preview::Chars(4), always),
         pat("google_api_key", r"\bAIza[0-9A-Za-z_\-]{35}", Preview::Chars(4), always),
         pat("private_key", r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", Preview::Chars(4), always),
-        pat("url_credentials", r"\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]+:[^\s/@]+@[^\s/]+", Preview::Scheme, real_url_password),
+        pat("url_credentials", r#"\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]+:[^\s/@]+@[^\s/)\]"'`>]+"#, Preview::Scheme, real_url_password),
         pat("jwt", r"\beyJ[A-Za-z0-9_\-]{5,}\.eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}", Preview::Chars(3), always),
         pat("bearer_token", r"(?i)\bBearer\s+[A-Za-z0-9._~+/\-]{20,}=*", Preview::Fixed("Bearer ****"), has_digit),
     ]
