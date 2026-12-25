@@ -1,13 +1,28 @@
 ---
 name: muse-memory
-description: "Use muse-memory (`mboost` CLI or MCP tools) for read-only multilingual/Japanese hybrid search, citation section reads, and freshness/health auditing over Muse's native Markdown memory (`MEMORY.md`, `memory/YYYY-MM-DD.md`, `memory/bank/`, `memory/people/`)."
+description: "Use muse-memory (single-binary Rust `mboost` CLI or MCP tools) for read-only multilingual/Japanese hybrid search, two-stage citation reads, 6-category memory health auditing (`mboost doctor` / `memory_doctor`), default-on secret redaction, and freshness linting over Muse's native Markdown memory (`MEMORY.md`, `memory/YYYY-MM-DD.md`, `memory/bank/`, `memory/people/`)."
 ---
 
-# muse-memory — Read-Only Companion for Muse Native Memory
+# muse-memory (v1.0.0) — Read-Only Companion for Muse Native Memory
 
-Use `muse-memory` alongside Muse's native memory. Keep ownership split cleanly:
+Use the single-binary Rust `mboost` alongside Muse's native memory. Keep ownership split cleanly:
 - **Muse native memory owns writes & standing context**: continue using Muse's normal memory writes, `MEMORY.md` updates, and consolidation.
-- **`muse-memory` owns high-precision recall & auditing**: strictly read-only on source Markdown; all state stays in `.mboost/`.
+- **`muse-memory` owns high-precision recall, diagnostics & auditing**: strictly read-only on source Markdown; all state stays in `.mboost/`.
+
+## Quick Setup (1-Command or 1-Prompt)
+
+Bootstrap a workspace and install Muse integration files:
+
+```bash
+mboost init
+mboost connect --target muse
+```
+
+Or paste this **1-prompt Muse setup snippet** directly into Muse:
+
+> Set up `muse-memory` for this workspace: run `mboost init` and `mboost connect --target muse`, then run `mboost doctor --json` and summarize any high-priority findings without modifying my `MEMORY.md` or `memory/` files unless I approve.
+
+If your MCP host does not include `~/.local/bin` on `PATH`, set `"command"` in `mcp-config.example.json` to the full path of `mboost` (for example `/Users/<you>/.local/bin/mboost`).
 
 ## When to Use `muse-memory`
 
@@ -23,12 +38,25 @@ Use `muse-memory` alongside Muse's native memory. Keep ownership split cleanly:
      ```
    - Or call MCP `memory_get` with `target` and `section: true` (or `context: 8`).
 
-3. **Freshness, deadline, and memory health checks** (e.g. daily review, before planning, or when `MEMORY.md` grows large):
+3. **6-category memory health audit (`mboost doctor` / MCP `memory_doctor`)** (run during periodic reviews, before planning, or when memory quality drifts):
+   - Inspect all 6 health categories in one read-only pass:
+     ```bash
+     mboost doctor --json
+     ```
+   - Categories checked by `mboost doctor` / `memory_doctor`:
+     1. **Context budget & bloat** — `MEMORY.md`, `AGENTS.md`, `USER.md`, and `SOUL.md` approaching or exceeding `context_budget_chars`.
+     2. **Consolidation lag** — daily logs accumulating without updates to `MEMORY.md` or `memory/bank/`.
+     3. **Safety leak / rule drift** — conflicting rules, standing-instruction drift, or safety boundaries leaking across files.
+     4. **Secret exposure** — API keys, access tokens, or credentials accidentally written into Markdown notes.
+     5. **Broken links** — dangling relative Markdown links or missing target files/anchors.
+     6. **Duplicates & dormant notes** — near-duplicate entries and long-untouched dormant notes.
+
+4. **Freshness & deadline linting (`mboost lint` / `mboost lint-ack` / `mboost status`)**:
    - Actionable overdue / due-today `⏳ OPEN` items:
      ```bash
      mboost lint --only-action --json
      ```
-   - Full lint + Muse health check (`MEMORY.md` context-budget truncation risk & consolidation lag):
+   - Index freshness and corpus diagnostics:
      ```bash
      mboost status --json
      mboost lint --json
@@ -38,8 +66,9 @@ Use `muse-memory` alongside Muse's native memory. Keep ownership split cleanly:
      mboost lint-ack add memory/2026-11-25.md:5 --reason "Handled offline" --until 2026-12-31
      ```
 
-## Operational Rules
+## Secret Redaction & Operational Rules
 
+- **Default-on secret redaction**: `mboost search`, `mboost get`, and MCP responses redact detected secrets automatically (`redact: true` by default). Only opt out with `--no-redact` (CLI) or `redact: false` (MCP) when the user explicitly requests raw text.
 - Never write `--out` reports inside `memory/` or overwrite `MEMORY.md`; write reports to `.mboost/` or stdout.
 - `mboost search` incrementally refreshes changed files automatically before ranking (hybrid mode). Run `mboost index` explicitly after switching embedding models or upgrading schema versions.
 - When citing recalled facts to the user, include the returned `citation` (e.g. `memory/2026-11-25.md#L5-L9`).
