@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1 (2026-12-25)
+
+- **Official MCP Registry & MCPB bundles**:
+  - Added `.mcpb` desktop extension bundles (manifest v0.4) alongside `.tar.gz` archives for `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`, verified in `SHA256SUMS.txt`.
+  - Added `server.json` (Official MCP Registry manifest) and `glama.json` (Glama ownership manifest).
+  - Updated `release.yml` to publish `io.github.ojungo69/muse-memory` to the Official MCP Registry via pinned `mcp-publisher v1.8.42` and GitHub OIDC.
+
 ## 1.0.0 (2026-12-25)
 
 - **Full Rust rewrite — single static binary (`mboost` + `muse-memory`)**:
