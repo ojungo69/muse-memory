@@ -4,6 +4,7 @@
 
 - **Full Rust rewrite — single static binary (`mboost` + `muse-memory`)**:
   - Replaced Python runtime/venv dependency with a single Rust binary (`edition = 2024`, `rust-version = 1.92`) statically linking ONNX Runtime (`ort 2.0.0-rc.15`), bundled SQLite with dual FTS5 (`rusqlite 0.44`), and Hugging Face `tokenizers 1.0.1` (`convert` feature enabled).
+  - Includes all 6 model presets including `embeddinggemma-300m` (ported from `0.3.1`: `pooling = "sentence"` selecting `sentence_embedding`, `.onnx_data` external-weights sidecar downloads/cache checks, and pinned Hugging Face revisions).
   - Measured speedups on Apple M1 Max (`examples/corpus`, 10-run median CLI wall time vs Python v0.3.0): `search --fts-only` 50.1 → 17.7 ms (2.83×), hybrid `search` (cached) 80.7 → 12.5 ms (6.46×), `lint` 58.2 → 15.4 ms (3.78×), `get --section` 57.5 → 16.0 ms (3.59×), `status` 61.2 → 15.5 ms (3.95×). In-process / MCP p50: 0.10–1.66 ms.
   - Preserved 100% compatibility with existing SQLite schema v5 indexes, `mboost.toml`, `lint-ack.json` v2 SHA-256 keys, CLI flags, and MCP JSON-RPC 2.0 protocol (`2025-11-25`..`2024-11-05`).
 - **New `mboost doctor` & MCP `memory_doctor`**:
@@ -15,8 +16,15 @@
   - `mboost connect [--target muse|claude|cursor|codex|all] [--apply]`: dry-run preview and safe workspace-local setup with embedded Muse templates and 1-prompt chat snippet.
   - `mboost bench [--iterations N] [--hybrid]`: in-process latency benchmark (`p50`/`p95`/`mean`/`min`/`max`).
 - **Distribution, CI/Release, and documentation**:
-  - Added POSIX `install.sh` (SHA-256 verified, no `sudo`), multi-platform release workflow (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`), cross-platform CI (`fmt` + `clippy -D warnings` + `test`), `CONTRIBUTING.md`, GitHub issue templates, 2:1 banner (`assets/banner.png`), and refreshed EN/JA READMEs.
+  - Added POSIX `install.sh` (SHA-256 verified, HTTPS-only, no `sudo`), multi-platform release workflow (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`), cross-platform CI (SHA-pinned Actions, `fmt` + `clippy -D warnings` + `test`), `CONTRIBUTING.md`, GitHub issue templates, 2:1 banner (`assets/banner.png`), and refreshed EN/JA READMEs.
 - **Breaking**: Removed the Python package (`mboost/`, `memory_boost.py`, `pyproject.toml`, `tests/test_*.py`). Install via `install.sh`, GitHub Releases, or `cargo install`.
+
+## 0.3.1 (2026-12-17)
+
+- **New embedding model preset: `embeddinggemma-300m`** (`google/embeddinggemma-300m` via `onnx-community/embeddinggemma-300m-ONNX`, 768d, 100+ languages, retrieval-tuned):
+  - Uses the model's built-in `sentence_embedding` output (pooling + dense projections) via the new `pooling = "sentence"` mode, with the official retrieval prefixes (`task: search result | query: ` / `title: none | text: `). A graph without that output fails loudly instead of silently falling back to mean pooling.
+  - `ModelSpec` gained `onnx_data_file` for external-weights sidecars (`.onnx_data`), downloaded alongside the ONNX graph and counted as a required file in cache health checks, and `revision` for pinning Hugging Face downloads to a fixed revision so multi-file downloads cannot mix revisions.
+  - Quality on a real-world Muse memory corpus (frozen 34-query holdout, both systems freshly indexed): MRR@10 0.872 / Hit@1 29 vs. 0.860 / 28 for the previous production configuration — equal or slightly better.
 
 ## 0.3.0 (2026-12-16)
 

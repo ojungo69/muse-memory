@@ -819,16 +819,16 @@ fn cmd_models(json_out: bool, cfg: &AppConfig) -> CliResult {
     let mut items: Vec<Value> = Vec::with_capacity(specs.len());
     for sp in &specs {
         let (_mdir, onnx_p, tok_p) = embeddings::model_cache_paths(sp, cfg);
+        let data_p = embeddings::onnx_data_path(sp, &onnx_p);
+        let mut watched: Vec<&Path> = vec![&onnx_p, &tok_p];
+        if let Some(dp) = data_p.as_deref() {
+            watched.push(dp);
+        }
         let mut missing: Vec<String> = Vec::new();
         let mut size_bytes: u64 = 0;
-        for p in [&onnx_p, &tok_p] {
+        for p in watched {
             match std::fs::metadata(p) {
                 Ok(m) if m.is_file() && m.len() > 0 => size_bytes += m.len(),
-                Ok(m) if m.is_file() => {
-                    if let Some(name) = p.file_name() {
-                        missing.push(name.to_string_lossy().into_owned());
-                    }
-                }
                 _ => {
                     if let Some(name) = p.file_name() {
                         missing.push(name.to_string_lossy().into_owned());
@@ -841,7 +841,9 @@ fn cmd_models(json_out: bool, cfg: &AppConfig) -> CliResult {
             "name": sp.name,
             "repo_id": sp.repo_id,
             "onnx_file": sp.onnx_file,
+            "onnx_data_file": sp.onnx_data_file,
             "tokenizer_file": sp.tokenizer_file,
+            "revision": sp.revision,
             "dim": sp.dim,
             "max_length": sp.max_length,
             "pooling": sp.pooling,

@@ -166,6 +166,20 @@ fn ensure_model_files_download_validate_and_cleanup() {
         MIN_TOKENIZER.as_bytes().to_vec(),
     );
     files.insert(
+        "/example/gemma-sidecar-demo/resolve/deadbeef1234567890/onnx/model_quantized.onnx"
+            .to_string(),
+        b"gemma-graph".to_vec(),
+    );
+    files.insert(
+        "/example/gemma-sidecar-demo/resolve/deadbeef1234567890/onnx/model_quantized.onnx_data"
+            .to_string(),
+        b"sidecar-weights".to_vec(),
+    );
+    files.insert(
+        "/example/gemma-sidecar-demo/resolve/deadbeef1234567890/tokenizer.json".to_string(),
+        MIN_TOKENIZER.as_bytes().to_vec(),
+    );
+    files.insert(
         "/example/aurora-bad/resolve/main/onnx/m.onnx".to_string(),
         Vec::new(),
     );
@@ -200,6 +214,37 @@ fn ensure_model_files_download_validate_and_cleanup() {
     // Second call uses cached files without any request
     embeddings::ensure_model_files_in(&sp, tmp.path()).unwrap();
     assert_eq!(seen.lock().unwrap().len(), 2);
+
+    // 2. Test external-weights sidecar (.onnx_data) + pinned revision download URL
+    let rev = "deadbeef1234567890";
+    let mut gemma = spec(
+        "gemma-sidecar-demo",
+        "onnx/model_quantized.onnx",
+        "tokenizer.json",
+        768,
+        "sentence",
+    );
+    gemma.onnx_data_file = "onnx/model_quantized.onnx_data".into();
+    gemma.revision = rev.into();
+    let seen_before = seen.lock().unwrap().len();
+    let (go, gt) = embeddings::ensure_model_files_in(&gemma, tmp.path()).unwrap();
+    let gd = embeddings::onnx_data_path(&gemma, &go).unwrap();
+    assert!(go.is_file() && gt.is_file() && gd.is_file());
+    assert_eq!(std::fs::read(&gd).unwrap(), b"sidecar-weights");
+    let reqs: Vec<String> = seen.lock().unwrap()[seen_before..].to_vec();
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs.iter().all(|r| r.contains(&format!("/resolve/{rev}/"))));
+    assert_eq!(
+        embeddings::inspect_model_cache_in(&gemma, tmp.path())["ok"],
+        true
+    );
+    std::fs::remove_file(&gd).unwrap();
+    let st_miss = embeddings::inspect_model_cache_in(&gemma, tmp.path());
+    assert_eq!(st_miss["ok"], false);
+    assert_eq!(
+        st_miss["missing"],
+        serde_json::json!(["model_quantized.onnx_data"])
+    );
 
     let bad = spec("aurora-bad", "onnx/m.onnx", "tokenizer.json", 4, "mean");
     let err = embeddings::ensure_model_files_in(&bad, tmp.path())
@@ -292,7 +337,44 @@ fn pooling_matryoshka_mean_cls_and_validation() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("Unsupported pooling mode"));
+    assert!(
+        embeddings::check_pooling(&spec("sent-ok", "m.onnx", "tok.json", 4, "sentence")).is_ok()
+    );
+    assert!(embeddings::pool_output(&[1, 3, 4], &data3, &[1, 1, 0], "sentence", 4).is_err());
+    let sent2 = embeddings::pool_output(&[2, 6], &data2, &[], "sentence", 4).unwrap();
+    assert_eq!(sent2[0], vec![0.6, 0.8, 0.0, 0.0]);
     assert!(embeddings::pool_output(&[4], &[0.0; 4], &[], "mean", 4).is_err());
+}
+
+#[test]
+fn embeddinggemma_preset_and_sidecar_paths() {
+    let sp = config::active_model_spec(Some("embeddinggemma-300m")).unwrap();
+    assert_eq!(sp.name, "google/embeddinggemma-300m");
+    assert_eq!(sp.dim, 768);
+    assert_eq!(sp.pooling, "sentence");
+    assert_eq!(sp.onnx_data_file, "onnx/model_quantized.onnx_data");
+    assert_eq!(sp.revision, "5090578d9565bb06545b4552f76e6bc2c93e4a66");
+    assert_eq!(sp.query_prefix, "task: search result | query: ");
+    assert_eq!(sp.passage_prefix, "title: none | text: ");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (mdir, onnx_p, tok_p) = embeddings::model_cache_paths_in(&sp, tmp.path());
+    let data_p = embeddings::onnx_data_path(&sp, &onnx_p).unwrap();
+    assert_eq!(data_p, mdir.join("model_quantized.onnx_data"));
+    std::fs::create_dir_all(&mdir).unwrap();
+    std::fs::write(&onnx_p, b"g").unwrap();
+    std::fs::write(&tok_p, "{}").unwrap();
+    let st = embeddings::inspect_model_cache_in(&sp, tmp.path());
+    assert_eq!(st["ok"], false);
+    assert_eq!(
+        st["missing"],
+        serde_json::json!(["model_quantized.onnx_data"])
+    );
+    std::fs::write(&data_p, b"w").unwrap();
+    assert_eq!(
+        embeddings::inspect_model_cache_in(&sp, tmp.path())["ok"],
+        true
+    );
 }
 
 /// Real model parity with the Python embedder (same batch of 2). Run: `cargo test --test embeddings_test -- --ignored`

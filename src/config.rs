@@ -31,13 +31,17 @@ pub struct ModelSpec {
     pub query_prefix: String,
     pub passage_prefix: String,
     pub batch_size: usize,
-    /// "mean" or "cls"
+    /// "mean", "cls", or "sentence"
     pub pooling: String,
     pub languages: String,
     pub approx_size_mb: u64,
     pub license: String,
     /// Specs sharing one downloaded model point this at the sibling spec's key.
     pub cache_dir_name: String,
+    /// External-weights sidecar (e.g. `onnx/model_quantized.onnx_data`) when the graph stores weights separately.
+    pub onnx_data_file: String,
+    /// Pinned Hugging Face revision so multi-file downloads cannot mix revisions; empty = default branch (`main`).
+    pub revision: String,
 }
 
 impl ModelSpec {
@@ -73,6 +77,8 @@ impl ModelSpec {
             approx_size_mb,
             license: license.into(),
             cache_dir_name: cache_dir_name.into(),
+            onnx_data_file: String::new(),
+            revision: String::new(),
         }
     }
 
@@ -187,6 +193,26 @@ pub fn get_model_specs() -> Vec<ModelSpec> {
             "Apache-2.0",
             "",
         ),
+        ModelSpec {
+            pooling: "sentence".into(),
+            onnx_data_file: "onnx/model_quantized.onnx_data".into(),
+            revision: "5090578d9565bb06545b4552f76e6bc2c93e4a66".into(),
+            ..ModelSpec::new(
+                "embeddinggemma-300m",
+                "google/embeddinggemma-300m",
+                "onnx-community/embeddinggemma-300m-ONNX",
+                "onnx/model_quantized.onnx",
+                "tokenizer.json",
+                768,
+                "task: search result | query: ",
+                "title: none | text: ",
+                32,
+                "100+ languages (retrieval-tuned)",
+                330,
+                "Gemma",
+                "",
+            )
+        },
     ]
 }
 

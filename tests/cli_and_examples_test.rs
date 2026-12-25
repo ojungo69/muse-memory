@@ -288,7 +288,8 @@ fn examples_corpus_cli_end_to_end() {
             "static-multilingual",
             "static-embedding-japanese",
             "static-embedding-japanese-1024",
-            "ruri-v3-30m"
+            "ruri-v3-30m",
+            "embeddinggemma-300m"
         ]
     );
     assert_eq!(mod_val["models"][0]["cached"], true);

@@ -79,8 +79,17 @@ fn download_to(url: &str, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Download missing files from Hugging Face (`resolve/main`) via a staging dir, validate tokenizer, atomic move.
-/// Prints one stderr notice line before downloading.
+/// External-weights sidecar path next to `onnx_path` when `spec.onnx_data_file` is non-empty.
+pub fn onnx_data_path(spec: &ModelSpec, onnx_path: &Path) -> Option<PathBuf> {
+    if spec.onnx_data_file.is_empty() {
+        return None;
+    }
+    let name = onnx_path.file_name()?.to_string_lossy();
+    Some(onnx_path.with_file_name(format!("{name}_data")))
+}
+
+/// Download missing files from Hugging Face (`resolve/<revision|main>`) via a staging dir, validate tokenizer,
+/// and atomically move into place. Prints one stderr notice line before downloading.
 pub fn ensure_model_files(spec: &ModelSpec, cfg: &AppConfig) -> Result<(PathBuf, PathBuf)> {
     ensure_model_files_in(spec, &cfg.model_cache)
 }
@@ -88,7 +97,11 @@ pub fn ensure_model_files(spec: &ModelSpec, cfg: &AppConfig) -> Result<(PathBuf,
 /// `ensure_model_files` for an explicit cache root (honours the `HF_ENDPOINT` env var).
 pub fn ensure_model_files_in(spec: &ModelSpec, cache_root: &Path) -> Result<(PathBuf, PathBuf)> {
     let (mdir, onnx_path, tok_path) = model_cache_paths_in(spec, cache_root);
-    if nonempty_file(&onnx_path) && nonempty_file(&tok_path) {
+    let data_path = onnx_data_path(spec, &onnx_path);
+    let all_present = nonempty_file(&onnx_path)
+        && nonempty_file(&tok_path)
+        && data_path.as_ref().is_none_or(|p| nonempty_file(p));
+    if all_present {
         return Ok((onnx_path, tok_path));
     }
     let size_hint = if spec.approx_size_mb > 0 {
@@ -104,10 +117,19 @@ pub fn ensure_model_files_in(spec: &ModelSpec, cache_root: &Path) -> Result<(Pat
     );
     std::fs::create_dir_all(&mdir)?;
     let endpoint = hf_endpoint();
-    for (remote, dst) in [
+    let rev = if spec.revision.is_empty() {
+        "main"
+    } else {
+        spec.revision.as_str()
+    };
+    let mut downloads: Vec<(&str, &Path)> = vec![
         (&spec.onnx_file, &onnx_path),
         (&spec.tokenizer_file, &tok_path),
-    ] {
+    ];
+    if let Some(dp) = data_path.as_deref() {
+        downloads.push((&spec.onnx_data_file, dp));
+    }
+    for (remote, dst) in downloads {
         if nonempty_file(dst) {
             continue;
         }
@@ -115,10 +137,9 @@ pub fn ensure_model_files_in(spec: &ModelSpec, cache_root: &Path) -> Result<(Pat
         let staging = tempfile::Builder::new().prefix(".dl-").tempdir_in(&mdir)?;
         let dl = staging.path().join(dst.file_name().unwrap_or_default());
         let url = format!(
-            "{}/{}/resolve/main/{}",
+            "{}/{}/resolve/{rev}/{remote}",
             endpoint.trim_end_matches('/'),
             spec.repo_id,
-            remote
         );
         download_to(&url, &dl)?;
         if !nonempty_file(&dl) {
@@ -177,8 +198,13 @@ pub fn inspect_model_cache(cfg: &AppConfig) -> Result<Value> {
 /// `inspect_model_cache` for an explicit spec and cache root.
 pub fn inspect_model_cache_in(spec: &ModelSpec, root: &Path) -> Value {
     let (mdir, onnx_path, tok_path) = model_cache_paths_in(spec, root);
-    let missing: Vec<String> = [&onnx_path, &tok_path]
-        .iter()
+    let data_path = onnx_data_path(spec, &onnx_path);
+    let mut watched: Vec<&Path> = vec![&onnx_path, &tok_path];
+    if let Some(dp) = data_path.as_deref() {
+        watched.push(dp);
+    }
+    let missing: Vec<String> = watched
+        .into_iter()
         .filter(|p| !nonempty_file(p))
         .map(|p| {
             p.file_name()
@@ -246,6 +272,11 @@ pub fn pool_output(
 ) -> Result<Vec<Vec<f32>>> {
     let rows: Vec<Vec<f32>> = match shape {
         [b, n, d] => {
+            if pooling == "sentence" {
+                return Err(Error::other(format!(
+                    "pooling='sentence' expects a 2-D [batch, dim] output, got {shape:?}"
+                )));
+            }
             let (b, n, d) = (*b as usize, *n as usize, *d as usize);
             (0..b)
                 .map(|i| {
@@ -300,6 +331,7 @@ struct Inner {
 struct LocalEmbedder {
     spec: ModelSpec,
     input_names: Vec<String>,
+    sentence_output: Option<&'static str>,
     inner: Mutex<Inner>,
 }
 
@@ -336,6 +368,25 @@ impl LocalEmbedder {
             .iter()
             .map(|i| i.name().to_string())
             .collect();
+        // Sentence-transformers exports (e.g. EmbeddingGemma) carry a ready-made
+        // `sentence_embedding` output (pooling + dense projections). Fail loudly when
+        // missing instead of silently falling back to mean pooling.
+        let sentence_output = if spec.pooling == "sentence" {
+            let output_names: Vec<String> = session
+                .outputs()
+                .iter()
+                .map(|o| o.name().to_string())
+                .collect();
+            if !output_names.iter().any(|n| n == "sentence_embedding") {
+                return Err(Error::invalid(format!(
+                    "Model '{}' sets pooling='sentence' but the ONNX graph has no 'sentence_embedding' output (exposes: {:?})",
+                    spec.key, output_names
+                )));
+            }
+            Some("sentence_embedding")
+        } else {
+            None
+        };
         let tokenizer = tokenizers::from_file(tok).map_err(|e| {
             Error::other(format!("Failed to load tokenizer {}: {e}", tok.display()))
         })?;
@@ -356,6 +407,7 @@ impl LocalEmbedder {
         Ok(LocalEmbedder {
             spec: spec.clone(),
             input_names,
+            sentence_output,
             inner: Mutex::new(Inner {
                 session,
                 tokenizer,
@@ -420,9 +472,16 @@ impl LocalEmbedder {
             ));
         }
         let outputs = session.run(inputs).map_err(Error::other)?;
-        let (oshape, data) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(Error::other)?;
+        let out_val = match self.sentence_output {
+            Some(name) => outputs.get(name).ok_or_else(|| {
+                Error::other(format!(
+                    "Model '{}' did not produce expected output '{name}'",
+                    self.spec.key
+                ))
+            })?,
+            None => &outputs[0],
+        };
+        let (oshape, data) = out_val.try_extract_tensor::<f32>().map_err(Error::other)?;
         let dims: Vec<i64> = oshape.iter().copied().collect();
         pool_output(&dims, data, &mask, &self.spec.pooling, self.spec.dim)
     }
@@ -436,19 +495,19 @@ impl LocalEmbedder {
     }
 }
 
-/// Err(`Error::Invalid`) unless `spec.pooling` is `mean` or `cls`.
+/// Err(`Error::Invalid`) unless `spec.pooling` is `mean`, `cls`, or `sentence`.
 pub fn check_pooling(spec: &ModelSpec) -> Result<()> {
-    if spec.pooling == "mean" || spec.pooling == "cls" {
+    if matches!(spec.pooling.as_str(), "mean" | "cls" | "sentence") {
         Ok(())
     } else {
         Err(Error::invalid(format!(
-            "Unsupported pooling mode: '{}' (expected 'mean' or 'cls')",
+            "Unsupported pooling mode: '{}' (expected 'mean', 'cls', or 'sentence')",
             spec.pooling
         )))
     }
 }
 
-type CacheKey = (String, String, String, usize, PathBuf, usize);
+type CacheKey = (String, String, String, usize, String, PathBuf, usize);
 
 fn get_embedder(spec: &ModelSpec, cache_root: &Path, threads: usize) -> Result<Arc<LocalEmbedder>> {
     static CACHE: OnceLock<Mutex<HashMap<CacheKey, Arc<LocalEmbedder>>>> = OnceLock::new();
@@ -458,6 +517,7 @@ fn get_embedder(spec: &ModelSpec, cache_root: &Path, threads: usize) -> Result<A
         spec.onnx_file.clone(),
         spec.pooling.clone(),
         spec.dim,
+        spec.onnx_data_file.clone(),
         model_dir,
         threads,
     );

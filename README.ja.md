@@ -208,6 +208,7 @@ $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 | `static-embedding-japanese` | `hotchpotch/static-embedding-japanese` | JA, EN | 512 / 512 | 約 34 MiB | MIT |
 | `static-embedding-japanese-1024` | `hotchpotch/static-embedding-japanese` | JA, EN | 1024 / 512 | 約 34 MiB *（キャッシュ共有）* | MIT |
 | `ruri-v3-30m` | `cl-nagoya/ruri-v3-30m`（`sirasagi62/ruri-v3-30m-ONNX`） | JA | 256 / 512 | 約 42 MiB | Apache-2.0 |
+| `embeddinggemma-300m` | `google/embeddinggemma-300m`（`onnx-community/embeddinggemma-300m-ONNX`） | 100+ 言語 | 768 / 512 | 約 330 MiB *（`sentence_embedding` + `.onnx_data`）* | Gemma |
 
 初回ハイブリッド実行時に ONNX 重みと `tokenizer.json` を `<data_dir>/model-cache/<model-key>/` へ原子的ダウンロード（stderr に 1 行通知）し、以降は完全オフライン動作します。`MBOOST_MODEL_CACHE` で複数ワークスペース間のキャッシュ共有が可能です。
 

@@ -23,15 +23,16 @@ die() {
 }
 
 have() {
-    command -v "$1" >/dev/null 2>&1
+    cmd="$1"
+    command -v "$cmd" >/dev/null 2>&1
 }
 
 fetch_text() {
     url="$1"
     if have curl; then
-        curl -fsSL -H "User-Agent: muse-memory-installer" "$url"
+        curl --proto '=https' --tlsv1.2 -fsSL -H "User-Agent: muse-memory-installer" "$url"
     elif have wget; then
-        wget -qO- --header="User-Agent: muse-memory-installer" "$url"
+        wget --https-only -qO- --header="User-Agent: muse-memory-installer" "$url"
     else
         die "curl or wget is required to download muse-memory"
     fi
@@ -41,9 +42,9 @@ download_file() {
     url="$1"
     dest="$2"
     if have curl; then
-        curl -fsSL -H "User-Agent: muse-memory-installer" -o "$dest" "$url"
+        curl --proto '=https' --tlsv1.2 -fsSL -H "User-Agent: muse-memory-installer" -o "$dest" "$url"
     elif have wget; then
-        wget -qO "$dest" --header="User-Agent: muse-memory-installer" "$url"
+        wget --https-only -qO "$dest" --header="User-Agent: muse-memory-installer" "$url"
     else
         die "curl or wget is required to download muse-memory"
     fi
@@ -81,9 +82,10 @@ resolve_version() {
         fi
         # Fallback to HTML redirect if GitHub API is rate-limited.
         if [ -z "$tag" ] && have curl; then
-            effective_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "${GITHUB_BASE}/releases/latest" 2>/dev/null || true)"
+            effective_url="$(curl --proto '=https' --tlsv1.2 -fsSL -o /dev/null -w '%{url_effective}' "${GITHUB_BASE}/releases/latest" 2>/dev/null || true)"
             case "$effective_url" in
                 */releases/tag/*) tag="${effective_url##*/releases/tag/}" ;;
+                *) : ;;
             esac
         fi
         [ -n "$tag" ] || die "failed to determine latest release tag from GitHub (set MBOOST_VERSION=v1.0.0 to install a specific version)"
@@ -96,6 +98,7 @@ resolve_version() {
 
     case "$tag" in
         *[!A-Za-z0-9._-]*) die "invalid version tag: ${tag}" ;;
+        *) : ;;
     esac
     printf '%s\n' "$tag"
 }

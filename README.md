@@ -208,6 +208,7 @@ Precedence: `CLI flags` > `MBOOST_*` env vars > `mboost.toml` > zero-config defa
 | `static-embedding-japanese` | `hotchpotch/static-embedding-japanese` | JA, EN | 512 / 512 | ~34 MiB | MIT |
 | `static-embedding-japanese-1024` | `hotchpotch/static-embedding-japanese` | JA, EN | 1024 / 512 | ~34 MiB *(shared cache)* | MIT |
 | `ruri-v3-30m` | `cl-nagoya/ruri-v3-30m` (`sirasagi62/ruri-v3-30m-ONNX`) | JA | 256 / 512 | ~42 MiB | Apache-2.0 |
+| `embeddinggemma-300m` | `google/embeddinggemma-300m` (`onnx-community/embeddinggemma-300m-ONNX`) | 100+ languages | 768 / 512 | ~330 MiB *(`sentence_embedding` + `.onnx_data`)* | Gemma |
 
 First hybrid run downloads ONNX weights + `tokenizer.json` atomically into `<data_dir>/model-cache/<model-key>/` with a 1-line stderr notice; subsequent runs are 100% offline. Set `MBOOST_MODEL_CACHE` to share one cache across multiple workspaces.
 
