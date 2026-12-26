@@ -1007,3 +1007,147 @@ fn cli_offline_fts_only_init_search_and_graph_end_to_end() {
     assert!(graph_m.status.success(), "stderr: {}", stderr_str(&graph_m));
     assert!(stdout_str(&graph_m).starts_with("flowchart LR\n"));
 }
+
+#[test]
+fn cli_status_displays_model_and_index_refuses_silent_model_switch() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("vault");
+    std::fs::create_dir_all(root.join("memory")).unwrap();
+    let f1 = root.join("memory/2026-12-01.md");
+    std::fs::write(&f1, "# Note\nModel guard CLI verification.\n").unwrap();
+    let root_s = root.to_str().unwrap();
+
+    // 1. status text & JSON display default model preset prominently after corpus:
+    let st_txt = run_mboost(&["status", "--root", root_s]);
+    assert!(st_txt.status.success(), "stderr: {}", stderr_str(&st_txt));
+    let txt = stdout_str(&st_txt);
+    let lines: Vec<&str> = txt.lines().collect();
+    let corpus_pos = lines
+        .iter()
+        .position(|l| l.starts_with("corpus: "))
+        .expect("corpus line");
+    assert_eq!(
+        lines.get(corpus_pos + 1).copied(),
+        Some(
+            "model: multilingual-e5-small (intfloat/multilingual-e5-small, 384d, pooling=mean) [default]"
+        ),
+        "unexpected status output:\n{txt}"
+    );
+
+    let st_json = run_mboost(&["status", "--json", "--root", root_s]);
+    assert!(st_json.status.success(), "stderr: {}", stderr_str(&st_json));
+    let jv: Value = serde_json::from_str(&stdout_str(&st_json)).unwrap();
+    assert_eq!(jv["model"]["key"], "multilingual-e5-small");
+    assert_eq!(jv["model"]["name"], "intfloat/multilingual-e5-small");
+    assert_eq!(jv["model"]["dim"], 384);
+    assert_eq!(jv["model"]["pooling"], "mean");
+    assert_eq!(jv["model"]["is_default"], true);
+
+    // 2. status with non-default --model omits [default]
+    let st_gemma_txt = run_mboost(&["status", "--model", "embeddinggemma-300m", "--root", root_s]);
+    assert!(
+        st_gemma_txt.status.success(),
+        "stderr: {}",
+        stderr_str(&st_gemma_txt)
+    );
+    let gtxt = stdout_str(&st_gemma_txt);
+    assert!(
+        gtxt.contains(
+            "model: embeddinggemma-300m (google/embeddinggemma-300m, 768d, pooling=sentence)\n"
+        ),
+        "unexpected status output:\n{gtxt}"
+    );
+    assert!(!gtxt.contains("[default]"), "unexpected [default]:\n{gtxt}");
+
+    let st_gemma_json = run_mboost(&[
+        "status",
+        "--model",
+        "embeddinggemma-300m",
+        "--json",
+        "--root",
+        root_s,
+    ]);
+    assert!(st_gemma_json.status.success());
+    let gjv: Value = serde_json::from_str(&stdout_str(&st_gemma_json)).unwrap();
+    assert_eq!(gjv["model"]["key"], "embeddinggemma-300m");
+    assert_eq!(gjv["model"]["dim"], 768);
+    assert_eq!(gjv["model"]["pooling"], "sentence");
+    assert_eq!(gjv["model"]["is_default"], false);
+
+    // 3. Seed an existing v5 embeddinggemma-300m hybrid index and verify `mboost index` refuses silent switch
+    let cfg_gemma = config::load_config(&LoadOpts {
+        root: Some(root_s.to_string()),
+        model: Some("embeddinggemma-300m".into()),
+        cwd: Some(tmp.path().to_path_buf()),
+        ..Default::default()
+    })
+    .unwrap();
+    let fake_768 = |texts: &[String]| -> mboost::error::Result<Vec<Vec<f32>>> {
+        Ok(texts.iter().map(|_| vec![1.0f32; 768]).collect())
+    };
+    db::index_files(&IndexOptions {
+        cfg: &cfg_gemma,
+        full: true,
+        verbose: false,
+        refresh_only: false,
+        fts_only: false,
+        embed_fn: Some(&fake_768),
+    })
+    .unwrap();
+
+    let idx_out = run_mboost(&["index", "--root", root_s]);
+    assert_eq!(
+        idx_out.status.code(),
+        Some(1),
+        "expected refusal exit 1, stdout={}, stderr={}",
+        stdout_str(&idx_out),
+        stderr_str(&idx_out)
+    );
+    let idx_err = stderr_str(&idx_out);
+    for needle in [
+        "model/dim/pooling",
+        "--model embeddinggemma-300m",
+        "mboost.toml",
+        "mboost index --full",
+    ] {
+        assert!(idx_err.contains(needle), "missing {needle:?} in: {idx_err}");
+    }
+
+    // Existing embeddinggemma-300m index must remain untouched
+    let conn = db::open_db(&cfg_gemma.db_path(), false).unwrap();
+    let spec_gemma = cfg_gemma.model_spec().unwrap();
+    let meta = db::require_current_schema(&conn, Some(&spec_gemma), true, false).unwrap();
+    assert_eq!(
+        meta.get("model_name").map(String::as_str),
+        Some("google/embeddinggemma-300m")
+    );
+    drop(conn);
+
+    // 4. Verbose `mboost index --fts-only` prints resolved model info on build and up-to-date runs
+    let fts_root = tmp.path().join("fts_vault");
+    std::fs::create_dir_all(fts_root.join("memory")).unwrap();
+    std::fs::write(fts_root.join("memory/2026-12-01.md"), "# FTS\nLexical.\n").unwrap();
+    let fts_root_s = fts_root.to_str().unwrap();
+    let fts_build = run_mboost(&["index", "--fts-only", "--root", fts_root_s]);
+    assert!(
+        fts_build.status.success(),
+        "stderr: {}",
+        stderr_str(&fts_build)
+    );
+    assert!(
+        stdout_str(&fts_build).contains("model=fts-only"),
+        "stdout: {}",
+        stdout_str(&fts_build)
+    );
+    let fts_noop = run_mboost(&["index", "--fts-only", "--root", fts_root_s]);
+    assert!(
+        fts_noop.status.success(),
+        "stderr: {}",
+        stderr_str(&fts_noop)
+    );
+    assert!(
+        stdout_str(&fts_noop).contains("model=fts-only"),
+        "stdout: {}",
+        stdout_str(&fts_noop)
+    );
+}

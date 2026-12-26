@@ -460,11 +460,19 @@ pub fn collect_status(cfg: &AppConfig, check_fts: bool, today: Option<NaiveDate>
             config::MAX_RECOMMENDED_CHUNKS
         ));
     }
+    let spec = cfg.model_spec()?;
     let health = collect_health(cfg, Some(ref_today), Some(&files))?;
     warnings.extend(health.warnings.iter().cloned());
     Ok(json!({
         "today": iso(ref_today),
         "corpus": {"root": cfg.root.to_string_lossy(), "files": files.len(), "bytes": total_bytes},
+        "model": {
+            "key": spec.key,
+            "name": spec.name,
+            "dim": spec.dim,
+            "pooling": spec.pooling,
+            "is_default": spec.key == config::DEFAULT_MODEL,
+        },
         "index": match idx_st { Some(v) => v, None => json!({"error": idx_err}) },
         "model_cache": cache_st,
         "lint_ack": ack_info,

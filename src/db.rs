@@ -14,8 +14,8 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::chunking;
 use crate::config::{
-    AppConfig, MAX_RECOMMENDED_CHUNKS, ModelSpec, SCHEMA_VERSION, active_model_spec,
-    align_permissions, resolve_lenient, with_file_lock,
+    AppConfig, DEFAULT_MODEL, MAX_RECOMMENDED_CHUNKS, ModelSpec, SCHEMA_VERSION, active_model_spec,
+    align_permissions, get_model_specs, resolve_lenient, with_file_lock,
 };
 use crate::embeddings::{self, EmbedFn, Role};
 use crate::error::{Error, Result};
@@ -321,6 +321,13 @@ fn has_all(set: &HashSet<String>, req: &[&str]) -> bool {
     req.iter().all(|c| set.contains(*c))
 }
 
+fn resolve_preset_key(model_name: &str, dim: usize, pooling: &str) -> Option<String> {
+    get_model_specs()
+        .into_iter()
+        .find(|s| s.name == model_name && s.dim == dim && s.pooling == pooling)
+        .map(|s| s.key)
+}
+
 /// Err(`Error::Schema`) on schema/model/dim/pooling mismatch. Returns `index_meta` key/values.
 pub fn require_current_schema(
     conn: &Connection,
@@ -407,19 +414,50 @@ pub fn require_current_schema(
                 &owned
             }
         };
+        let stored_model = meta.get("model_name").map(String::as_str);
+        let stored_dim = meta.get("dim").map(String::as_str);
         let stored_pooling = meta.get("pooling").map(String::as_str);
-        if meta.get("model_name").map(String::as_str) != Some(sp.name.as_str())
-            || meta.get("dim").map(String::as_str) != Some(sp.dim.to_string().as_str())
+        let expected_dim = sp.dim.to_string();
+        if stored_model != Some(sp.name.as_str())
+            || stored_dim != Some(expected_dim.as_str())
             || stored_pooling != Some(sp.pooling.as_str())
         {
+            let existing_preset = stored_model
+                .zip(stored_dim.and_then(|d| d.parse::<usize>().ok()))
+                .zip(stored_pooling)
+                .and_then(|((m, d), p)| resolve_preset_key(m, d, p));
+            let existing_desc = match &existing_preset {
+                Some(key) => format!(
+                    "{key}: {}, {}d, {}",
+                    stored_model.unwrap_or("?"),
+                    stored_dim.unwrap_or("?"),
+                    stored_pooling.unwrap_or("missing"),
+                ),
+                None => format!(
+                    "{}, {}d, {}",
+                    stored_model.unwrap_or("?"),
+                    stored_dim.unwrap_or("?"),
+                    stored_pooling.unwrap_or("missing"),
+                ),
+            };
+            let default_note = if sp.key == DEFAULT_MODEL {
+                " (default)"
+            } else {
+                ""
+            };
+            let current_desc = format!(
+                "{}{default_note}: {}, {}d, {}",
+                sp.key, sp.name, sp.dim, sp.pooling
+            );
+            let fix = match &existing_preset {
+                Some(key) => format!(
+                    "Pass `--model {key}` (or set `model = \"{key}\"` under `[search]` in `mboost.toml`) to keep using the existing index, or run `mboost index --full` to rebuild with `{}`.",
+                    sp.key
+                ),
+                None => format!("Run `mboost index --full` to rebuild with `{}`.", sp.key),
+            };
             return Err(Error::Schema(format!(
-                "Index model/dim/pooling ({}, {}d, {}) does not match current config ({}, {}d, {}). Run `mboost index --full` to rebuild.",
-                meta.get("model_name").map(String::as_str).unwrap_or("?"),
-                meta.get("dim").map(String::as_str).unwrap_or("?"),
-                stored_pooling.unwrap_or("missing"),
-                sp.name,
-                sp.dim,
-                sp.pooling,
+                "Index model/dim/pooling ({existing_desc}) does not match current config ({current_desc}). {fix}"
             )));
         }
     }
@@ -962,15 +1000,43 @@ pub fn index_files_ext(opts: &IndexOptions, ov: &IndexOverrides) -> Result<Index
                     }
                     Err(e) => return Err(e),
                 }
-            } else if let Err(Error::Schema(msg)) = require_current_schema(&probe, sp, true, true) {
-                drop(probe);
-                if opts.refresh_only {
-                    return Err(Error::Schema(msg));
+            } else {
+                match require_current_schema(&probe, sp, false, true) {
+                    Ok(meta) => {
+                        if !meta.is_empty() {
+                            match require_current_schema(&probe, sp, true, true) {
+                                Ok(_) => {}
+                                Err(Error::Schema(msg)) => {
+                                    let existing_model =
+                                        meta.get("model_name").map(String::as_str).unwrap_or("");
+                                    drop(probe);
+                                    // Never silently overwrite an existing v5 hybrid index with a different model.
+                                    if existing_model != FTS_ONLY_MODEL_NAME || opts.refresh_only {
+                                        return Err(Error::Schema(msg));
+                                    }
+                                    if opts.verbose {
+                                        println!(
+                                            "index: {msg} -> switching to staged full rebuild"
+                                        );
+                                    }
+                                    full = true;
+                                }
+                                Err(e) => return Err(e),
+                            }
+                        }
+                    }
+                    Err(Error::Schema(msg)) => {
+                        drop(probe);
+                        if opts.refresh_only {
+                            return Err(Error::Schema(msg));
+                        }
+                        if opts.verbose {
+                            println!("index: {msg} -> switching to staged full rebuild");
+                        }
+                        full = true;
+                    }
+                    Err(e) => return Err(e),
                 }
-                if opts.verbose {
-                    println!("index: {msg} -> switching to staged full rebuild");
-                }
-                full = true;
             }
         }
 
@@ -1526,26 +1592,6 @@ pub fn index_files_ext(opts: &IndexOptions, ov: &IndexOverrides) -> Result<Index
             drop(conn);
         }
 
-        if opts.verbose {
-            if todo.is_empty() && gone_paths.is_empty() {
-                println!("index: up to date ({} files)", current_paths.len());
-            } else if todo.is_empty() {
-                println!(
-                    "index: deleted {} file(s) (no modified files). {total} chunks total",
-                    gone_paths.len()
-                );
-            } else {
-                let dn = if gone_paths.is_empty() {
-                    String::new()
-                } else {
-                    format!(", deleted {} file(s)", gone_paths.len())
-                };
-                println!(
-                    "index: indexed {} file(s){dn}, {n_new} new / {n_reused} reused chunks. {total} chunks total",
-                    todo.len()
-                );
-            }
-        }
         let (model, model_key, dim) = if opts.fts_only {
             (
                 FTS_ONLY_MODEL_NAME.to_string(),
@@ -1556,6 +1602,34 @@ pub fn index_files_ext(opts: &IndexOptions, ov: &IndexOverrides) -> Result<Index
             let sp = sp.expect("model spec required for hybrid index");
             (sp.name.clone(), sp.key.clone(), sp.dim)
         };
+        if opts.verbose {
+            let model_info = if opts.fts_only {
+                format!("model={FTS_ONLY_MODEL_NAME}")
+            } else {
+                format!("model={model_key} ({dim}d)")
+            };
+            if todo.is_empty() && gone_paths.is_empty() {
+                println!(
+                    "index: up to date ({} files, {model_info})",
+                    current_paths.len()
+                );
+            } else if todo.is_empty() {
+                println!(
+                    "index: deleted {} file(s) (no modified files). {total} chunks total ({model_info})",
+                    gone_paths.len()
+                );
+            } else {
+                let dn = if gone_paths.is_empty() {
+                    String::new()
+                } else {
+                    format!(", deleted {} file(s)", gone_paths.len())
+                };
+                println!(
+                    "index: indexed {} file(s){dn}, {n_new} new / {n_reused} reused chunks. {total} chunks total ({model_info})",
+                    todo.len()
+                );
+            }
+        }
         Ok(IndexSummary {
             model,
             model_key,

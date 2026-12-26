@@ -1246,6 +1246,7 @@ fn cmd_status(check_fts: bool, json_out: bool, cfg: &AppConfig) -> CliResult {
 
     let today = payload.get("today").and_then(Value::as_str).unwrap_or("");
     let corpus = &payload["corpus"];
+    let model_info = &payload["model"];
     let idx_st = &payload["index"];
     let cache_st = &payload["model_cache"];
     let ack_info = &payload["lint_ack"];
@@ -1259,6 +1260,18 @@ fn cmd_status(check_fts: bool, json_out: bool, cfg: &AppConfig) -> CliResult {
         corpus["files"].as_u64().unwrap_or(0),
         corpus["bytes"].as_u64().unwrap_or(0) as f64 / 1024.0,
         cfg.root.display()
+    ));
+    let default_tag = if model_info["is_default"].as_bool().unwrap_or(false) {
+        " [default]"
+    } else {
+        ""
+    };
+    out.push_str(&format!(
+        "model: {} ({}, {}d, pooling={}){default_tag}\n",
+        model_info["key"].as_str().unwrap_or(""),
+        model_info["name"].as_str().unwrap_or(""),
+        model_info["dim"].as_u64().unwrap_or(0),
+        model_info["pooling"].as_str().unwrap_or(""),
     ));
 
     if let Some(err) = idx_st.get("error").and_then(Value::as_str) {
