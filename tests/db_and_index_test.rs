@@ -1845,10 +1845,19 @@ fn preset_model_mismatch_diagnostics_and_silent_switch_guard() {
         "(default)",
         "--model embeddinggemma-300m",
         "mboost.toml",
-        "mboost index --full",
+        "mboost index --full --model multilingual-e5-small",
     ] {
         assert!(msg.contains(needle), "missing {needle:?} in: {msg}");
     }
+    // Non-default target model (e.g. ruri-v3-30m) must also include --model in the rebuild hint
+    let spec_ruri = config::active_model_spec(Some("ruri-v3-30m")).unwrap();
+    let ruri_err = db::require_current_schema(&conn, Some(&spec_ruri), true, false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        ruri_err.contains("mboost index --full --model ruri-v3-30m"),
+        "rebuild hint dropped non-default model flag: {ruri_err}"
+    );
     drop(conn);
 
     // Incremental index without --full refuses silent switch and preserves embeddinggemma-300m DB

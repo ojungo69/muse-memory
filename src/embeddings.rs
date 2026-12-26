@@ -67,14 +67,66 @@ fn hf_endpoint() -> String {
         .unwrap_or_else(|| "https://huggingface.co".into())
 }
 
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn parse_pem_certs_lenient(pem: &[u8], out: &mut Vec<ureq::tls::Certificate<'static>>) {
+    for item in ureq::tls::parse_pem(pem).flatten() {
+        if let ureq::tls::PemItem::Certificate(cert) = item {
+            out.push(cert);
+        }
+    }
+}
+
+/// On non-Apple Unix, `rustls-native-certs` treats an empty `SSL_CERT_FILE=""` as an explicit file
+/// path and skips the OS root store. When `SSL_CERT_FILE` is set but blank, load `SSL_CERT_DIR` or
+/// standard system CA bundles directly so empty env vars behave like unset.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn unix_fallback_root_certs() -> Option<ureq::tls::RootCerts> {
+    let mut certs = Vec::new();
+    if let Some(raw_dirs) = std::env::var_os("SSL_CERT_DIR") {
+        let dirs: Vec<PathBuf> = std::env::split_paths(&raw_dirs)
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect();
+        if !dirs.is_empty() {
+            for dir in dirs {
+                let Ok(rd) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in rd.flatten() {
+                    if let Ok(meta) = std::fs::metadata(entry.path())
+                        && meta.is_file()
+                        && let Ok(pem) = std::fs::read(entry.path())
+                    {
+                        parse_pem_certs_lenient(&pem, &mut certs);
+                    }
+                }
+            }
+            return (!certs.is_empty()).then(|| ureq::tls::RootCerts::new_with_certs(&certs));
+        }
+    }
+    const SYSTEM_CA_BUNDLES: &[&str] = &[
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/pki/tls/cacert.pem",
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        "/etc/ssl/cert.pem",
+    ];
+    for bundle in SYSTEM_CA_BUNDLES {
+        if let Ok(pem) = std::fs::read(bundle) {
+            parse_pem_certs_lenient(&pem, &mut certs);
+            if !certs.is_empty() {
+                return Some(ureq::tls::RootCerts::new_with_certs(&certs));
+            }
+        }
+    }
+    None
+}
+
 fn download_agent() -> Result<ureq::Agent> {
-    let root_certs = match std::env::var("SSL_CERT_FILE")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-    {
-        Some(path) => {
-            let pem = std::fs::read(&path)
+    let root_certs = match std::env::var("SSL_CERT_FILE") {
+        Ok(raw) if !raw.trim().is_empty() => {
+            let path = raw.trim();
+            let pem = std::fs::read(path)
                 .map_err(|e| Error::other(format!("Failed to read SSL_CERT_FILE ({path}): {e}")))?;
             let mut certs = Vec::new();
             for item in ureq::tls::parse_pem(&pem) {
@@ -92,7 +144,17 @@ fn download_agent() -> Result<ureq::Agent> {
             }
             ureq::tls::RootCerts::new_with_certs(&certs)
         }
-        None => ureq::tls::RootCerts::PlatformVerifier,
+        Ok(_) => {
+            #[cfg(all(unix, not(target_vendor = "apple")))]
+            {
+                unix_fallback_root_certs().unwrap_or(ureq::tls::RootCerts::PlatformVerifier)
+            }
+            #[cfg(not(all(unix, not(target_vendor = "apple"))))]
+            {
+                ureq::tls::RootCerts::PlatformVerifier
+            }
+        }
+        Err(_) => ureq::tls::RootCerts::PlatformVerifier,
     };
     let tls = ureq::tls::TlsConfig::builder()
         .root_certs(root_certs)

@@ -451,10 +451,13 @@ pub fn require_current_schema(
             );
             let fix = match &existing_preset {
                 Some(key) => format!(
-                    "Pass `--model {key}` (or set `model = \"{key}\"` under `[search]` in `mboost.toml`) to keep using the existing index, or run `mboost index --full` to rebuild with `{}`.",
-                    sp.key
+                    "Pass `--model {key}` (or set `model = \"{key}\"` under `[search]` in `mboost.toml`) to keep using the existing index, or run `mboost index --full --model {}` (keeping any `--root`/`--config` flags) to rebuild with `{}`.",
+                    sp.key, sp.key
                 ),
-                None => format!("Run `mboost index --full` to rebuild with `{}`.", sp.key),
+                None => format!(
+                    "Run `mboost index --full --model {}` (keeping any `--root`/`--config` flags) to rebuild with `{}`.",
+                    sp.key, sp.key
+                ),
             };
             return Err(Error::Schema(format!(
                 "Index model/dim/pooling ({existing_desc}) does not match current config ({current_desc}). {fix}"

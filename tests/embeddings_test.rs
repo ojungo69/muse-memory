@@ -13,6 +13,7 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 const NET_ENV_VARS: &[&str] = &[
     "HF_ENDPOINT",
     "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
@@ -28,7 +29,9 @@ struct NetEnvGuard {
 
 impl NetEnvGuard {
     fn clean() -> Self {
-        let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut saved = Vec::with_capacity(NET_ENV_VARS.len());
         for &k in NET_ENV_VARS {
             saved.push((k, std::env::var(k).ok()));
@@ -475,19 +478,35 @@ fn https_download_uses_ssl_cert_file_for_custom_ca() {
     );
     assert!(seen.lock().unwrap().is_empty());
 
-    // 2. Whitespace-only SSL_CERT_FILE falls back to platform verifier (still rejects untrusted CA)
+    // 2. Whitespace-only SSL_CERT_FILE falls back to OS root store (rejects untrusted CA, never errors on missing CA store)
     env.set("SSL_CERT_FILE", "   ");
     let err = embeddings::ensure_model_files_in(&sp, &cache)
         .unwrap_err()
         .to_string();
     assert!(
-        !err.contains("Failed to read SSL_CERT_FILE"),
-        "whitespace SSL_CERT_FILE should fall back to platform verifier, got: {err}"
+        !err.contains("Failed to read SSL_CERT_FILE")
+            && !err.contains("No CA certificates were loaded"),
+        "whitespace SSL_CERT_FILE should fall back to OS root store, got: {err}"
     );
 
+    // 2b. On non-Apple Unix, blank SSL_CERT_FILE still honors SSL_CERT_DIR for trusted CAs
+    let ca_dir = tmp.path().join("ca-dir");
+    std::fs::create_dir_all(&ca_dir).unwrap();
+    let ca_path = ca_dir.join("test-ca.pem");
+    std::fs::write(&ca_path, &ca_pem).unwrap();
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    {
+        let cache_dir_test = tmp.path().join("cache-ssl-dir");
+        env.set("SSL_CERT_FILE", "   ");
+        env.set("SSL_CERT_DIR", ca_dir.to_str().unwrap());
+        let (onnx, tok) = embeddings::ensure_model_files_in(&sp, &cache_dir_test).unwrap();
+        assert_eq!(std::fs::read(&onnx).unwrap(), b"tls-model-bytes");
+        assert!(tok.is_file());
+        env.remove("SSL_CERT_DIR");
+        seen.lock().unwrap().clear();
+    }
+
     // 3. With SSL_CERT_FILE pointing to the ephemeral CA PEM, HTTPS download succeeds
-    let ca_path = tmp.path().join("test-ca.pem");
-    std::fs::write(&ca_path, ca_pem).unwrap();
     env.set("SSL_CERT_FILE", &format!("  {}  ", ca_path.display()));
     let (onnx, tok) = embeddings::ensure_model_files_in(&sp, &cache).unwrap();
     assert_eq!(std::fs::read(&onnx).unwrap(), b"tls-model-bytes");

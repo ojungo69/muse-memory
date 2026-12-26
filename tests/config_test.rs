@@ -33,7 +33,9 @@ struct EnvGuard {
 
 impl EnvGuard {
     fn clean() -> Self {
-        let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut saved = Vec::with_capacity(MBOOST_ENV_VARS.len());
         for &k in MBOOST_ENV_VARS {
             saved.push((k, std::env::var(k).ok()));
