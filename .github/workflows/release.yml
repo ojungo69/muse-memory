@@ -22,7 +22,7 @@ jobs:
           - target: aarch64-apple-darwin
             os: macos-latest
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -47,6 +47,41 @@ jobs:
           fi
           # On macOS (both arm64 and x86_64), build.rs links clang_rt.osx for static ONNX Runtime.
           cargo build --release ${LOCKED} --target "${{ matrix.target }}"
+
+      - name: Verify Linux glibc ceiling (<= 2.39)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python3 - "target/${TARGET}/release/mboost" "target/${TARGET}/release/muse-memory" <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          max_allowed = (2, 39)
+          for bin_path in sys.argv[1:]:
+              out = subprocess.check_output(
+                  ["readelf", "-W", "--version-info", bin_path],
+                  text=True,
+              )
+              versions = sorted(
+                  {
+                      tuple(int(p) for p in m.split("."))
+                      for m in re.findall(r"GLIBC_(\d+\.\d+(?:\.\d+)?)", out)
+                  }
+              )
+              if not versions:
+                  raise SystemExit(f"No GLIBC_* version requirements found in {bin_path}")
+              highest = versions[-1]
+              highest_str = ".".join(str(p) for p in highest)
+              print(f"{bin_path}: highest required GLIBC_{highest_str}")
+              if highest > max_allowed:
+                  raise SystemExit(
+                      f"{bin_path} requires GLIBC_{highest_str} > GLIBC_2.39"
+                  )
+          PY
 
       - name: Package release archive and SHA-256
         shell: bash

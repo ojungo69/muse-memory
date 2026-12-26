@@ -1,12 +1,70 @@
 //! Port of tests/test_embeddings.py (offline) plus one #[ignore]d real-model parity check.
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use mboost::config::{self, LoadOpts, ModelSpec};
 use mboost::embeddings::{self, Role};
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+const NET_ENV_VARS: &[&str] = &[
+    "HF_ENDPOINT",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+];
+
+struct NetEnvGuard {
+    _lock: MutexGuard<'static, ()>,
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl NetEnvGuard {
+    fn clean() -> Self {
+        let lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut saved = Vec::with_capacity(NET_ENV_VARS.len());
+        for &k in NET_ENV_VARS {
+            saved.push((k, std::env::var(k).ok()));
+            // SAFETY: serialized by ENV_LOCK across all tests in this binary.
+            unsafe { std::env::remove_var(k) };
+        }
+        Self { _lock: lock, saved }
+    }
+
+    fn set(&self, k: &str, v: &str) {
+        // SAFETY: serialized by ENV_LOCK across all tests in this binary.
+        unsafe { std::env::set_var(k, v) };
+    }
+
+    fn remove(&self, k: &str) {
+        // SAFETY: serialized by ENV_LOCK across all tests in this binary.
+        unsafe { std::env::remove_var(k) };
+    }
+}
+
+impl Drop for NetEnvGuard {
+    fn drop(&mut self) {
+        for (k, v) in &self.saved {
+            // SAFETY: serialized by ENV_LOCK across all tests in this binary.
+            unsafe {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+}
 
 fn spec(key: &str, onnx: &str, tok: &str, dim: usize, pooling: &str) -> ModelSpec {
     let mut s = config::active_model_spec(Some("multilingual-e5-small")).unwrap();
@@ -25,6 +83,44 @@ const MIN_TOKENIZER: &str = r#"{"version":"1.0","truncation":null,"padding":null
 "pre_tokenizer":{"type":"Whitespace"},"post_processor":null,"decoder":null,
 "model":{"type":"WordLevel","vocab":{"[UNK]":0,"aurora":1},"unk_token":"[UNK]"}}"#;
 
+fn handle_http_connection<S: Read + Write>(
+    stream: S,
+    files: &HashMap<String, Vec<u8>>,
+    seen: &Mutex<Vec<String>>,
+) {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return;
+    }
+    let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+    loop {
+        let mut h = String::new();
+        if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+            break;
+        }
+    }
+    seen.lock().unwrap().push(path.clone());
+    let mut s = reader.into_inner();
+    match files.get(&path) {
+        Some(body) => {
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(body);
+        }
+        None => {
+            let _ = write!(
+                s,
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+    }
+    let _ = s.flush();
+}
+
 /// Tiny HTTP/1.1 server answering `GET /<path>` from `files` (404 otherwise); counts requests.
 fn serve(files: HashMap<String, Vec<u8>>) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -33,37 +129,55 @@ fn serve(files: HashMap<String, Vec<u8>>) -> (String, Arc<Mutex<Vec<String>>>) {
     let seen2 = seen.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
-            loop {
-                let mut h = String::new();
-                if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
-                    break;
-                }
-            }
-            seen2.lock().unwrap().push(path.clone());
-            let mut s = stream;
-            match files.get(&path) {
-                Some(body) => {
-                    write!(
-                        s,
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    )
-                    .unwrap();
-                    s.write_all(body).unwrap();
-                }
-                None => write!(
-                    s,
-                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-                .unwrap(),
-            }
+            handle_http_connection(stream, &files, &seen2);
         }
     });
     (addr, seen)
+}
+
+/// Tiny HTTPS/1.1 server with an ephemeral runtime CA + CA-signed leaf cert for 127.0.0.1.
+fn serve_https(files: HashMap<String, Vec<u8>>) -> (String, String, Arc<Mutex<Vec<String>>>) {
+    let mut ca_params = rcgen::CertificateParams::default();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let ca = rcgen::CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
+    let ca_pem = ca.pem();
+
+    let leaf_params =
+        rcgen::CertificateParams::new(vec!["127.0.0.1".to_string(), "localhost".to_string()])
+            .unwrap();
+    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &ca).unwrap();
+
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let server_cfg = Arc::new(
+        rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf_cert.der().clone()],
+                rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
+                    leaf_key.serialize_der(),
+                )),
+            )
+            .unwrap(),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("https://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen2 = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let Ok(conn) = rustls::ServerConnection::new(server_cfg.clone()) else {
+                continue;
+            };
+            let tls_stream = rustls::StreamOwned::new(conn, stream);
+            handle_http_connection(tls_stream, &files, &seen2);
+        }
+    });
+    (addr, ca_pem, seen)
 }
 
 #[test]
@@ -191,9 +305,9 @@ fn ensure_model_files_download_validate_and_cleanup() {
         "/example/aurora-badtok/resolve/main/tokenizer.json".to_string(),
         b"not-valid-tokenizer-json".to_vec(),
     );
+    let env = NetEnvGuard::clean();
     let (endpoint, seen) = serve(files);
-    // SAFETY: only this test reads HF_ENDPOINT; no other test touches the network.
-    unsafe { std::env::set_var("HF_ENDPOINT", &endpoint) };
+    env.set("HF_ENDPOINT", &endpoint);
     let tmp = tempfile::tempdir().unwrap();
 
     let sp = spec(
@@ -274,7 +388,136 @@ fn ensure_model_files_download_validate_and_cleanup() {
         embeddings::inspect_model_cache_in(&missing, tmp.path())["residue"],
         serde_json::json!([])
     );
-    unsafe { std::env::remove_var("HF_ENDPOINT") };
+}
+
+#[test]
+fn ssl_cert_file_validation_errors() {
+    let env = NetEnvGuard::clean();
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = spec("tls-err-demo", "onnx/m.onnx", "tokenizer.json", 4, "mean");
+
+    // 1. Missing SSL_CERT_FILE path
+    let missing_ca = tmp.path().join("does-not-exist.pem");
+    env.set("SSL_CERT_FILE", &missing_ca.to_string_lossy());
+    let err = embeddings::ensure_model_files_in(&sp, tmp.path())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("SSL_CERT_FILE"), "err={err}");
+    assert_eq!(
+        embeddings::inspect_model_cache_in(&sp, tmp.path())["residue"],
+        serde_json::json!([])
+    );
+
+    // 2. Empty SSL_CERT_FILE
+    let empty_ca = tmp.path().join("empty.pem");
+    std::fs::write(&empty_ca, b"").unwrap();
+    env.set("SSL_CERT_FILE", &empty_ca.to_string_lossy());
+    let err = embeddings::ensure_model_files_in(&sp, tmp.path())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("No PEM certificates"), "err={err}");
+
+    // 3. Non-PEM SSL_CERT_FILE
+    let junk_ca = tmp.path().join("junk.pem");
+    std::fs::write(&junk_ca, b"definitely not a certificate\n").unwrap();
+    env.set("SSL_CERT_FILE", &junk_ca.to_string_lossy());
+    let err = embeddings::ensure_model_files_in(&sp, tmp.path())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("No PEM certificates"), "err={err}");
+
+    // 4. Malformed PEM block
+    let bad_pem = tmp.path().join("bad.pem");
+    std::fs::write(
+        &bad_pem,
+        b"-----BEGIN CERTIFICATE-----\n!!!not-base64!!!\n-----END CERTIFICATE-----\n",
+    )
+    .unwrap();
+    env.set("SSL_CERT_FILE", &bad_pem.to_string_lossy());
+    let err = embeddings::ensure_model_files_in(&sp, tmp.path())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("SSL_CERT_FILE"), "err={err}");
+}
+
+#[test]
+fn https_download_uses_ssl_cert_file_for_custom_ca() {
+    let env = NetEnvGuard::clean();
+    let mut files = HashMap::new();
+    files.insert(
+        "/example/tls-proxy-demo/resolve/main/onnx/model.onnx".to_string(),
+        b"tls-model-bytes".to_vec(),
+    );
+    files.insert(
+        "/example/tls-proxy-demo/resolve/main/tokenizer.json".to_string(),
+        MIN_TOKENIZER.as_bytes().to_vec(),
+    );
+    let (endpoint, ca_pem, seen) = serve_https(files);
+    env.set("HF_ENDPOINT", &endpoint);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    let sp = spec(
+        "tls-proxy-demo",
+        "onnx/model.onnx",
+        "tokenizer.json",
+        4,
+        "mean",
+    );
+
+    // 1. Without SSL_CERT_FILE, untrusted ephemeral CA must fail TLS verification
+    let err = embeddings::ensure_model_files_in(&sp, &cache)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("UnknownIssuer")
+            || err.contains("certificate")
+            || err.contains("invalid peer certificate")
+            || err.contains("tls"),
+        "expected TLS verification error without SSL_CERT_FILE, got: {err}"
+    );
+    assert!(seen.lock().unwrap().is_empty());
+
+    // 2. Whitespace-only SSL_CERT_FILE falls back to OS root store (rejects untrusted CA, never errors on missing CA store)
+    env.set("SSL_CERT_FILE", "   ");
+    let err = embeddings::ensure_model_files_in(&sp, &cache)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !err.contains("Failed to read SSL_CERT_FILE")
+            && !err.contains("No CA certificates were loaded"),
+        "whitespace SSL_CERT_FILE should fall back to OS root store, got: {err}"
+    );
+
+    // 2b. On non-Apple Unix, blank SSL_CERT_FILE still honors SSL_CERT_DIR for trusted CAs
+    let ca_dir = tmp.path().join("ca-dir");
+    std::fs::create_dir_all(&ca_dir).unwrap();
+    let ca_path = ca_dir.join("test-ca.pem");
+    std::fs::write(&ca_path, &ca_pem).unwrap();
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    {
+        let cache_dir_test = tmp.path().join("cache-ssl-dir");
+        env.set("SSL_CERT_FILE", "   ");
+        env.set("SSL_CERT_DIR", ca_dir.to_str().unwrap());
+        let (onnx, tok) = embeddings::ensure_model_files_in(&sp, &cache_dir_test).unwrap();
+        assert_eq!(std::fs::read(&onnx).unwrap(), b"tls-model-bytes");
+        assert!(tok.is_file());
+        env.remove("SSL_CERT_DIR");
+        seen.lock().unwrap().clear();
+    }
+
+    // 3. With SSL_CERT_FILE pointing to the ephemeral CA PEM, HTTPS download succeeds
+    env.set("SSL_CERT_FILE", &format!("  {}  ", ca_path.display()));
+    let (onnx, tok) = embeddings::ensure_model_files_in(&sp, &cache).unwrap();
+    assert_eq!(std::fs::read(&onnx).unwrap(), b"tls-model-bytes");
+    assert!(tok.is_file());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert_eq!(
+        embeddings::inspect_model_cache_in(&sp, &cache)["residue"],
+        serde_json::json!([])
+    );
+
+    env.remove("SSL_CERT_FILE");
 }
 
 #[test]

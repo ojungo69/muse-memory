@@ -268,9 +268,9 @@ fn schema_and_model_mismatch_auto_rebuild() {
     );
     drop(conn);
 
-    // Incremental index with model B auto-switches to staged full rebuild
+    // Incremental index with model B refuses silent hybrid-to-hybrid switch and preserves model A
     let (_, embed_b) = dummy_embed(16);
-    let res_b = db::index_files_ext(
+    let err = db::index_files_ext(
         &IndexOptions {
             cfg: &cfg,
             full: false,
@@ -286,8 +286,37 @@ fn schema_and_model_mismatch_auto_rebuild() {
             ..Default::default()
         },
     )
+    .unwrap_err();
+    assert!(
+        matches!(err, Error::Schema(ref m) if m.contains("model/dim/pooling")),
+        "{err}"
+    );
+    let conn = db::open_db(&db_path, false).unwrap();
+    db::require_current_schema(&conn, Some(&spec_a), true, false).unwrap();
+    drop(conn);
+
+    // Explicit --full rebuild with model B succeeds
+    let res_b = db::index_files_ext(
+        &IndexOptions {
+            cfg: &cfg,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            fts_only: false,
+            embed_fn: Some(&embed_b),
+        },
+        &IndexOverrides {
+            db_path: Some(&db_path),
+            files: Some(&files),
+            spec: Some(&spec_b),
+            ..Default::default()
+        },
+    )
     .unwrap();
     assert_eq!((res_b.dim, res_b.total_chunks), (16, 1));
+    let conn = db::open_db(&db_path, false).unwrap();
+    db::require_current_schema(&conn, Some(&spec_b), true, false).unwrap();
+    drop(conn);
 
     // Legacy DB raises Error::Schema
     let legacy = base.join("legacy.db");
@@ -1758,4 +1787,139 @@ fn fts_only_status_reports_zero_dim_without_model_cache_missing_warning() {
         !warnings.iter().any(|w| w.contains("model-cache missing")),
         "unexpected model-cache missing warning for fts-only index: {warnings:?}"
     );
+}
+
+#[test]
+fn preset_model_mismatch_diagnostics_and_silent_switch_guard() {
+    let (_t, base) = tmp();
+    let root = base.join("vault");
+    let mem = root.join("memory");
+    fs::create_dir_all(&mem).unwrap();
+    let f1 = mem.join("2026-12-01.md");
+    fs::write(&f1, "# Gemma\nLegacy v0.3.1 embeddinggemma-300m note.\n").unwrap();
+
+    let cfg_default = cfg_for(&root, &base, None, None);
+    let cfg_gemma = config::load_config(&LoadOpts {
+        root: Some(root.to_string_lossy().into_owned()),
+        model: Some("embeddinggemma-300m".into()),
+        cwd: Some(base.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let spec_gemma = cfg_gemma.model_spec().unwrap();
+    let spec_default = cfg_default.model_spec().unwrap();
+    let (_, embed_768) = dummy_embed(768);
+    let (_, embed_384) = dummy_embed(384);
+    let files = [f1];
+
+    // Build an existing v5 hybrid index with embeddinggemma-300m (768d, sentence)
+    db::index_files_ext(
+        &IndexOptions {
+            cfg: &cfg_gemma,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            fts_only: false,
+            embed_fn: Some(&embed_768),
+        },
+        &IndexOverrides {
+            files: Some(&files),
+            spec: Some(&spec_gemma),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Schema check under default (multilingual-e5-small) gives preset-aware actionable guidance
+    let conn = db::open_db(&cfg_default.db_path(), false).unwrap();
+    let err = db::require_current_schema(&conn, Some(&spec_default), true, false).unwrap_err();
+    let msg = match err {
+        Error::Schema(m) => m,
+        other => panic!("expected Error::Schema, got {other:?}"),
+    };
+    for needle in [
+        "model/dim/pooling",
+        "embeddinggemma-300m",
+        "google/embeddinggemma-300m",
+        "multilingual-e5-small",
+        "(default)",
+        "--model embeddinggemma-300m",
+        "mboost.toml",
+        "mboost index --full --model multilingual-e5-small",
+    ] {
+        assert!(msg.contains(needle), "missing {needle:?} in: {msg}");
+    }
+    // Non-default target model (e.g. ruri-v3-30m) must also include --model in the rebuild hint
+    let spec_ruri = config::active_model_spec(Some("ruri-v3-30m")).unwrap();
+    let ruri_err = db::require_current_schema(&conn, Some(&spec_ruri), true, false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        ruri_err.contains("mboost index --full --model ruri-v3-30m"),
+        "rebuild hint dropped non-default model flag: {ruri_err}"
+    );
+    drop(conn);
+
+    // Incremental index without --full refuses silent switch and preserves embeddinggemma-300m DB
+    let err = db::index_files_ext(
+        &IndexOptions {
+            cfg: &cfg_default,
+            full: false,
+            verbose: false,
+            refresh_only: false,
+            fts_only: false,
+            embed_fn: Some(&embed_384),
+        },
+        &IndexOverrides {
+            files: Some(&files),
+            spec: Some(&spec_default),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, Error::Schema(ref m) if m.contains("--model embeddinggemma-300m") && m.contains("mboost.toml")),
+        "{err}"
+    );
+    let conn = db::open_db(&cfg_default.db_path(), false).unwrap();
+    let meta = db::require_current_schema(&conn, Some(&spec_gemma), true, false).unwrap();
+    assert_eq!(
+        meta.get("model_name").map(String::as_str),
+        Some("google/embeddinggemma-300m")
+    );
+    assert_eq!(meta.get("dim").map(String::as_str), Some("768"));
+    drop(conn);
+
+    // collect_status reports active model preset (default vs non-default)
+    let st_default = lint::collect_status(&cfg_default, false, None).unwrap();
+    assert_eq!(st_default["model"]["key"], config::DEFAULT_MODEL);
+    assert_eq!(st_default["model"]["dim"], 384);
+    assert_eq!(st_default["model"]["pooling"], "mean");
+    assert_eq!(st_default["model"]["is_default"], true);
+
+    let st_gemma = lint::collect_status(&cfg_gemma, false, None).unwrap();
+    assert_eq!(st_gemma["model"]["key"], "embeddinggemma-300m");
+    assert_eq!(st_gemma["model"]["dim"], 768);
+    assert_eq!(st_gemma["model"]["pooling"], "sentence");
+    assert_eq!(st_gemma["model"]["is_default"], false);
+
+    // Explicit full: true rebuilds cleanly to the default model
+    let rebuilt = db::index_files_ext(
+        &IndexOptions {
+            cfg: &cfg_default,
+            full: true,
+            verbose: false,
+            refresh_only: false,
+            fts_only: false,
+            embed_fn: Some(&embed_384),
+        },
+        &IndexOverrides {
+            files: Some(&files),
+            spec: Some(&spec_default),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rebuilt.model_key, config::DEFAULT_MODEL);
+    assert_eq!(rebuilt.dim, 384);
 }

@@ -542,8 +542,9 @@ fn score_grade_weights_and_floor() {
         "{:#?}",
         r.findings
     );
-    assert_eq!(r.score, 100 - 15 - 5 - 1);
-    assert_eq!(r.grade, "C");
+    assert_eq!(r.score, 100 - doctor::PENALTY_ERROR - doctor::PENALTY_WARN);
+    assert_eq!(r.score, 80);
+    assert_eq!(r.grade, "B");
     assert_eq!(r.summary.total, 3);
     assert_eq!(r.summary.by_category["safety_leak"], 1);
     assert_eq!(r.summary.by_category["broken_links"], 1);
@@ -558,6 +559,100 @@ fn score_grade_weights_and_floor() {
     let r2 = run(&root, tmp.path(), &opts());
     assert_eq!(r2.score, 0);
     assert_eq!(r2.grade, "F");
+}
+
+#[test]
+fn many_info_findings_are_advisory_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = clean_vault(tmp.path());
+    for i in 0..105 {
+        write(
+            &root.join(format!("memory/notes/dormant-{i:03}.md")),
+            &format!("---\nupdated: 2025-01-01\n---\n# Dormant {i}\n- Old note {i}.\n"),
+        );
+    }
+    let r = run(&root, tmp.path(), &opts());
+    assert_eq!(
+        (r.summary.error, r.summary.warn, r.summary.info),
+        (0, 0, 105)
+    );
+    assert_eq!(r.summary.total, 105);
+    assert_eq!(r.score, 100);
+    assert_eq!(r.grade, "A");
+}
+
+#[test]
+fn single_category_warns_are_capped_at_max_per_category() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = clean_vault(tmp.path());
+    for f in 0..5 {
+        let links: String = (0..6)
+            .map(|k| format!("- [missing](missing-{f}-{k}.md)\n"))
+            .collect();
+        write(
+            &root.join(format!("memory/notes-{f}.md")),
+            &format!("---\nupdated: 2026-12-07\n---\n# Notes {f}\n{links}"),
+        );
+    }
+    let r = run(&root, tmp.path(), &opts());
+    assert_eq!(
+        (r.summary.error, r.summary.warn, r.summary.info),
+        (0, 30, 0)
+    );
+    assert_eq!(r.summary.by_category["broken_links"], 30);
+    assert_eq!(r.score, 100 - doctor::MAX_WARN_PENALTY_PER_CATEGORY);
+    assert_eq!(r.score, 85);
+    assert_eq!(r.grade, "B");
+}
+
+#[test]
+fn multi_category_warns_accumulate_per_category_cap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = clean_vault(tmp.path());
+    let long = "word ".repeat(80);
+    // 1 entry_bloat warn (-5, under cap)
+    write(
+        &root.join("MEMORY.md"),
+        &format!("---\nupdated: 2026-12-07\n---\n# Memory\n- {long}\n"),
+    );
+    // 4 rule_drift warns (-20 uncapped -> capped at -15)
+    write(
+        &root.join("AGENTS.md"),
+        "# Agents\n\
+- From now on keep responses short.\n\
+- Until further notice skip nightly deploys.\n\
+- Indefinitely pause staging sync.\n\
+- From here on use metric units.\n",
+    );
+    // 5 broken_links warns (-25 uncapped -> capped at -15)
+    let links: String = (0..5)
+        .map(|k| format!("- [gone](missing-{k}.md)\n"))
+        .collect();
+    write(
+        &root.join("memory/notes.md"),
+        &format!("---\nupdated: 2026-12-07\n---\n# Notes\n{links}"),
+    );
+    let r = run(&root, tmp.path(), &opts());
+    assert_eq!(
+        (r.summary.error, r.summary.warn, r.summary.info),
+        (0, 10, 0)
+    );
+    assert_eq!(r.summary.by_category["entry_bloat"], 1);
+    assert_eq!(r.summary.by_category["rule_drift"], 4);
+    assert_eq!(r.summary.by_category["broken_links"], 5);
+    // -5 (entry_bloat) - 15 (rule_drift cap) - 15 (broken_links cap) = -35 -> 65 (D)
+    assert_eq!(r.score, 65);
+    assert_eq!(r.grade, "D");
+}
+
+#[test]
+fn markdown_output_includes_published_scoring_rubric() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = clean_vault(tmp.path());
+    let clean_md = doctor::render_doctor_markdown(&run(&root, tmp.path(), &opts()));
+    let expected = format!("- Rubric: {}", doctor::SCORING_RUBRIC);
+    assert!(clean_md.contains(&expected), "{clean_md}");
+    assert!(clean_md.contains("-15/error, -5/warn (max -15/category), info advisory (0)"));
 }
 
 #[test]

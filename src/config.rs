@@ -444,7 +444,8 @@ pub fn load_config(o: &LoadOpts) -> Result<AppConfig> {
     let mut toml_data = toml::Value::Table(Default::default());
     let load_toml = |p: &Path| -> Result<toml::Value> {
         let text = std::fs::read_to_string(p)?;
-        text.parse::<toml::Value>()
+        toml::from_str::<toml::Table>(&text)
+            .map(toml::Value::Table)
             .map_err(|e| Error::invalid(format!("Invalid TOML in {}: {e}", p.display())))
     };
     if let Some(raw) = cfg_raw {

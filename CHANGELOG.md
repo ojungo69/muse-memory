@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1 (2026-12-26)
+
+- **TOML document parsing for `mboost.toml` (#7)**: Fixed config loading under `toml` 1.2.3 by parsing config files as TOML tables (`toml::from_str::<toml::Table>`) instead of single-value `toml::Value::from_str`, so valid `mboost.toml` files (including `mboost.toml.example`) load cleanly.
+- **Linux release glibc compatibility (#8)**: Pinned `x86_64-unknown-linux-gnu` release builds to `ubuntu-24.04` and added a CI glibc ceiling check (`<= 2.39`).
+- **TLS CA trust for model downloads (#9)**: Model downloads now trust the native OS CA store and honor `SSL_CERT_FILE` for corporate / TLS-intercepting proxy environments.
+- **Model-mismatch guard & visibility (#10)**: Incremental `mboost index` now refuses silent model mismatches without `--full`, prints preset-aware remediation hints, and prominently shows the active embedding model in `mboost status` and `mboost index`.
+- **Calibrated `mboost doctor` scoring rubric (#11)**: `info` findings are now advisory only (`0` penalty) and `warn` deductions (`-5` each) are capped at `-15` per category (`error` remains `-15` uncapped, starting from `100` floored at `0`), preventing healthy large corpora from collapsing to `0/100 (grade F)`; Markdown reports now include the `- Rubric:` summary line.
+
 ## 1.1.0 (2026-12-25)
 
 - **True zero-model offline mode (`--fts-only` indexing)**:
@@ -42,6 +50,7 @@
 - **Distribution, CI/Release, and documentation**:
   - Added POSIX `install.sh` (SHA-256 verified, HTTPS-only, no `sudo`), multi-platform release workflow (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`), cross-platform CI (SHA-pinned Actions, `fmt` + `clippy -D warnings` + `test`), `CONTRIBUTING.md`, GitHub issue templates, 2:1 banner (`assets/banner.png`), and refreshed EN/JA READMEs.
 - **Breaking**: Removed the Python package (`mboost/`, `memory_boost.py`, `pyproject.toml`, `tests/test_*.py`). Install via `install.sh`, GitHub Releases, or `cargo install`.
+- **Migration note (v0.3.1 `embeddinggemma-300m` users)**: v1.0.0 defaults to `multilingual-e5-small` (384d). If your existing `.mboost/index.db` was indexed with `embeddinggemma-300m` (768d), set `model = "embeddinggemma-300m"` under `[search]` in `mboost.toml` or pass `--model embeddinggemma-300m` (`MBOOST_MODEL=embeddinggemma-300m`) to keep using it without rebuilding.
 
 ## 0.3.1 (2026-12-17)
 
