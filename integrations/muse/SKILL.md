@@ -3,7 +3,7 @@ name: muse-memory
 description: "Use muse-memory (single-binary Rust `mboost` CLI or MCP tools) for read-only multilingual/Japanese hybrid search, two-stage citation reads, 6-category memory health auditing (`mboost doctor` / `memory_doctor`), default-on secret redaction, and freshness linting over Muse's native Markdown memory (`MEMORY.md`, `memory/YYYY-MM-DD.md`, `memory/bank/`, `memory/people/`)."
 ---
 
-# muse-memory (v1.1.0) — Read-Only Companion for Muse Native Memory
+# muse-memory (v1.1.1) — Read-Only Companion for Muse Native Memory
 
 Use the single-binary Rust `mboost` alongside Muse's native memory. Keep ownership split cleanly:
 - **Muse native memory owns writes & standing context**: continue using Muse's normal memory writes, `MEMORY.md` updates, and consolidation.

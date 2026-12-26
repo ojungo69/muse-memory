@@ -55,7 +55,7 @@ Prebuilt release targets: `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` (Ub
 curl -fsSL https://raw.githubusercontent.com/ojungo69/muse-memory/main/install.sh | sh
 
 # Or build from source (Rust 1.92+)
-cargo install --git https://github.com/ojungo69/muse-memory --tag v1.1.0
+cargo install --git https://github.com/ojungo69/muse-memory --tag v1.1.1
 
 # Desktop MCPB bundles & Official MCP Registry
 #   Registry ID: io.github.ojungo69/muse-memory

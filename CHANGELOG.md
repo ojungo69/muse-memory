@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.1 (2026-12-26)
 
 - **TOML document parsing for `mboost.toml` (#7)**: Fixed config loading under `toml` 1.2.3 by parsing config files as TOML tables (`toml::from_str::<toml::Table>`) instead of single-value `toml::Value::from_str`, so valid `mboost.toml` files (including `mboost.toml.example`) load cleanly.
 - **Linux release glibc compatibility (#8)**: Pinned `x86_64-unknown-linux-gnu` release builds to `ubuntu-24.04` and added a CI glibc ceiling check (`<= 2.39`).

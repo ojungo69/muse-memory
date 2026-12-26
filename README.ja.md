@@ -55,7 +55,7 @@
 curl -fsSL https://raw.githubusercontent.com/ojungo69/muse-memory/main/install.sh | sh
 
 # ソースからビルド（Rust 1.92+）
-cargo install --git https://github.com/ojungo69/muse-memory --tag v1.1.0
+cargo install --git https://github.com/ojungo69/muse-memory --tag v1.1.1
 
 # デスクトップ向け MCPB バンドル & 公式 MCP Registry
 #   Registry ID: io.github.ojungo69/muse-memory
