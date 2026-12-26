@@ -67,8 +67,43 @@ fn hf_endpoint() -> String {
         .unwrap_or_else(|| "https://huggingface.co".into())
 }
 
-fn download_to(url: &str, dst: &Path) -> Result<()> {
-    let resp = ureq::get(url)
+fn download_agent() -> Result<ureq::Agent> {
+    let root_certs = match std::env::var("SSL_CERT_FILE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(path) => {
+            let pem = std::fs::read(&path)
+                .map_err(|e| Error::other(format!("Failed to read SSL_CERT_FILE ({path}): {e}")))?;
+            let mut certs = Vec::new();
+            for item in ureq::tls::parse_pem(&pem) {
+                let item = item.map_err(|e| {
+                    Error::other(format!("Failed to parse SSL_CERT_FILE ({path}): {e}"))
+                })?;
+                if let ureq::tls::PemItem::Certificate(cert) = item {
+                    certs.push(cert);
+                }
+            }
+            if certs.is_empty() {
+                return Err(Error::other(format!(
+                    "No PEM certificates found in SSL_CERT_FILE ({path})"
+                )));
+            }
+            ureq::tls::RootCerts::new_with_certs(&certs)
+        }
+        None => ureq::tls::RootCerts::PlatformVerifier,
+    };
+    let tls = ureq::tls::TlsConfig::builder()
+        .root_certs(root_certs)
+        .build();
+    let config = ureq::Agent::config_builder().tls_config(tls).build();
+    Ok(config.into())
+}
+
+fn download_to(agent: &ureq::Agent, url: &str, dst: &Path) -> Result<()> {
+    let resp = agent
+        .get(url)
         .call()
         .map_err(|e| Error::other(format!("Download failed: {url}: {e}")))?;
     let mut reader = resp.into_body().into_reader();
@@ -129,6 +164,7 @@ pub fn ensure_model_files_in(spec: &ModelSpec, cache_root: &Path) -> Result<(Pat
     if let Some(dp) = data_path.as_deref() {
         downloads.push((&spec.onnx_data_file, dp));
     }
+    let agent = download_agent()?;
     for (remote, dst) in downloads {
         if nonempty_file(dst) {
             continue;
@@ -141,7 +177,7 @@ pub fn ensure_model_files_in(spec: &ModelSpec, cache_root: &Path) -> Result<(Pat
             endpoint.trim_end_matches('/'),
             spec.repo_id,
         );
-        download_to(&url, &dl)?;
+        download_to(&agent, &url, &dl)?;
         if !nonempty_file(&dl) {
             return Err(Error::other(format!(
                 "Downloaded model file is empty: {remote}"
