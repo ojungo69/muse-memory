@@ -28,9 +28,17 @@ const MIN_DUP_CHARS: usize = 60;
 const MAX_DUP_ENTRIES: usize = 4000;
 /// shortcut: pairwise cosine scan over cached embeddings is O(n^2), so it is capped.
 const MAX_SEMANTIC_CHUNKS: usize = 2000;
-const PENALTY_ERROR: u32 = 15;
-const PENALTY_WARN: u32 = 5;
-const PENALTY_INFO: u32 = 1;
+/// Score deduction per `error` finding (uncapped).
+pub const PENALTY_ERROR: u32 = 15;
+/// Score deduction per `warn` finding (capped at [`MAX_WARN_PENALTY_PER_CATEGORY`] per category).
+pub const PENALTY_WARN: u32 = 5;
+/// Maximum `warn` score deduction applied within any single diagnostic category.
+pub const MAX_WARN_PENALTY_PER_CATEGORY: u32 = 15;
+/// Score deduction per `info` finding (`0`: advisory only).
+pub const PENALTY_INFO: u32 = 0;
+/// Concise human-readable scoring rubric rendered in Markdown reports.
+pub const SCORING_RUBRIC: &str =
+    "start 100; -15/error, -5/warn (max -15/category), info advisory (0)";
 
 /// Options of [`run_doctor`].
 #[derive(Debug, Clone)]
@@ -87,7 +95,8 @@ pub struct DoctorSummary {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DoctorReport {
     pub today: String,
-    /// 100 minus weighted penalties (error 15, warn 5, info 1), floored at 0.
+    /// 100 minus calibrated penalties (`error`: -15 uncapped, `warn`: -5 capped at -15 per
+    /// category, `info`: 0 advisory), floored at 0.
     pub score: u32,
     /// `A` (>=90) `B` (>=80) `C` (>=70) `D` (>=60) else `F`.
     pub grade: String,
@@ -1125,12 +1134,24 @@ pub fn run_doctor(cfg: &AppConfig, opts: &DoctorOptions) -> Result<DoctorReport>
     let count = |s: &str| findings.iter().filter(|f| f.severity == s).count();
     let (error, warn, info) = (count("error"), count("warn"), count("info"));
     let mut by_category: BTreeMap<String, usize> = BTreeMap::new();
+    let mut warn_by_category: HashMap<&str, u32> = HashMap::new();
     for f in &findings {
         *by_category.entry(f.category.clone()).or_default() += 1;
+        if f.severity == "warn" {
+            let n = warn_by_category.entry(f.category.as_str()).or_default();
+            *n = n.saturating_add(1);
+        }
     }
-    let penalty =
-        error as u32 * PENALTY_ERROR + warn as u32 * PENALTY_WARN + info as u32 * PENALTY_INFO;
-    let score = 100u32.saturating_sub(penalty);
+    let error_penalty = u32::try_from(error)
+        .unwrap_or(u32::MAX)
+        .saturating_mul(PENALTY_ERROR);
+    let warn_penalty = warn_by_category.values().fold(0u32, |acc, &n| {
+        acc.saturating_add(
+            n.saturating_mul(PENALTY_WARN)
+                .min(MAX_WARN_PENALTY_PER_CATEGORY),
+        )
+    });
+    let score = 100u32.saturating_sub(error_penalty.saturating_add(warn_penalty));
     Ok(DoctorReport {
         today: today.format("%Y-%m-%d").to_string(),
         score,
@@ -1162,6 +1183,7 @@ pub fn render_doctor_markdown(report: &DoctorReport) -> String {
             "- Findings: {} (errors: {}, warnings: {}, info: {})",
             s.total, s.error, s.warn, s.info
         ),
+        format!("- Rubric: {SCORING_RUBRIC}"),
         String::new(),
     ];
     if report.findings.is_empty() {

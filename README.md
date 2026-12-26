@@ -48,7 +48,7 @@ Read-only multilingual hybrid search (dual FTS5 + statically linked ONNX), insta
 
 ## Quick Install (Single Binary — No Python, No venv, No Daemon)
 
-Prebuilt release targets: `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` (ONNX Runtime statically linked; ~27.6 MB single binary on Apple Silicon).
+Prebuilt release targets: `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` (Ubuntu 24.04+ / glibc 2.39+; ONNX Runtime statically linked; ~27.6 MB single binary on Apple Silicon).
 
 ```sh
 # 1. Install `mboost` and `muse-memory` into ~/.local/bin (SHA-256 verified, no sudo)
@@ -85,7 +85,7 @@ mboost doctor --root /path/to/your-workspace
 
 > Set up `muse-memory` for this workspace: run `mboost init` and `mboost connect --target muse`, then run `mboost doctor --json` and summarize any high-priority findings without modifying my `MEMORY.md` or `memory/` files unless I approve.
 
-> Note: Already have a v0.2.x/v0.3.0 Python `.mboost/index.db`? `muse-memory` v1.0.0 keeps **100% SQLite schema v5, `mboost.toml`, `lint-ack.json` v2, and MCP JSON-RPC compatibility**—just swap the binary.
+> Note: Already have a v0.2.x/v0.3.x Python `.mboost/index.db`? `muse-memory` v1.x keeps **100% SQLite schema v5, `mboost.toml`, `lint-ack.json` v2, and MCP JSON-RPC compatibility**—just swap the binary. Because v1.x defaults to `multilingual-e5-small` (384d), v0.3.1 users who indexed with `embeddinggemma-300m` (768d) should set `model = "embeddinggemma-300m"` under `[search]` in `mboost.toml` or pass `--model embeddinggemma-300m` (`MBOOST_MODEL=embeddinggemma-300m`).
 
 ---
 
@@ -122,8 +122,9 @@ On a synthetic note containing a broken link, a leftover HTML comment, a drifted
 $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 # muse-memory doctor report (2026-12-25)
 
-- Score: 69/100 (grade D)
+- Score: 70/100 (grade C)
 - Findings: 5 (errors: 1, warnings: 3, info: 1)
+- Rubric: start 100; -15/error, -5/warn (max -15/category), info advisory (0)
 
 ## broken_links
 
@@ -147,6 +148,8 @@ $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 - **error** `MEMORY.md:5` — possible github_token (ghp_****) stored in memory
   - fix: Remove the credential from the note and rotate it; memory files can be synced or injected into prompts.
 ```
+
+Scoring rubric: start `100` (floored at `0`); `-15/error` (uncapped), `-5/warn` capped at `-15/category`, `info` advisory (`0`); grades `A` (`>=90`), `B` (`>=80`), `C` (`>=70`), `D` (`>=60`), `F` (`<60`).
 
 ---
 
@@ -234,7 +237,7 @@ Precedence: `CLI flags` > `MBOOST_*` env vars > `mboost.toml` > zero-config defa
 | `ruri-v3-30m` | `cl-nagoya/ruri-v3-30m` (`sirasagi62/ruri-v3-30m-ONNX`) | JA | 256 / 512 | ~42 MiB | Apache-2.0 |
 | `embeddinggemma-300m` | `google/embeddinggemma-300m` (`onnx-community/embeddinggemma-300m-ONNX`) | 100+ languages | 768 / 512 | ~330 MiB *(`sentence_embedding` + `.onnx_data`)* | Gemma |
 
-First hybrid run downloads ONNX weights + `tokenizer.json` atomically into `<data_dir>/model-cache/<model-key>/` with a 1-line stderr notice; subsequent runs are 100% offline. Set `MBOOST_MODEL_CACHE` to share one cache across multiple workspaces.
+First hybrid run downloads ONNX weights + `tokenizer.json` atomically into `<data_dir>/model-cache/<model-key>/` with a 1-line stderr notice (trusting the OS CA store and `SSL_CERT_FILE` for TLS-intercepting proxies); subsequent runs are 100% offline. Set `MBOOST_MODEL_CACHE` to share one cache across multiple workspaces. If you indexed with `embeddinggemma-300m` (768d) on v0.3.1, configure `model = "embeddinggemma-300m"` under `[search]` in `mboost.toml` or pass `--model embeddinggemma-300m` (`MBOOST_MODEL=embeddinggemma-300m`) since v1.x defaults to `multilingual-e5-small` (384d).
 
 ### Layout & Read-Only Guards
 
@@ -260,8 +263,8 @@ your-workspace/
 
 - `mboost doctor` runs offline character 3-gram Jaccard (`>= 0.8`, capped at 4,000 entries) and, when a hybrid `index.db` exists (unless `--no-index`), cross-language semantic cosine checks over cached embeddings (capped at 2,000 chunks, never downloads ONNX).
 - Single-user local UTF-8 POSIX scope; designed for corpora up to ~50,000 chunks (in-memory dot product).
-- First-run hybrid search requires one-time network access to Hugging Face Hub unless `MBOOST_MODEL_CACHE` is pre-populated; use `--fts-only` offline.
-- `ort` prebuilt static binaries support `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu` (`x86_64-apple-darwin` and `aarch64-unknown-linux-gnu` are not shipped as prebuilt archives by `ort 2.0.0-rc.15`).
+- First-run hybrid search requires one-time network access to Hugging Face Hub unless `MBOOST_MODEL_CACHE` is pre-populated (model downloads trust the OS CA store and `SSL_CERT_FILE` for TLS-intercepting proxies); use `--fts-only` offline.
+- `ort` prebuilt static binaries support `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu` (Ubuntu 24.04+ / glibc 2.39+; `x86_64-apple-darwin` and `aarch64-unknown-linux-gnu` are not shipped as prebuilt archives by `ort 2.0.0-rc.15`).
 
 ---
 

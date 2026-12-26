@@ -48,7 +48,7 @@
 
 ## インストール（単一バイナリ — Python・venv・デーモン不要）
 
-ビルド済み配布ターゲット: `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`（ONNX Runtime 静的リンク済み。Apple Silicon で約 27.6 MB の単一バイナリ）。
+ビルド済み配布ターゲット: `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`（Linux 向けは Ubuntu 24.04+ / glibc 2.39+ 対応。ONNX Runtime 静的リンク済み、Apple Silicon で約 27.6 MB の単一バイナリ）。
 
 ```sh
 # 1. ~/.local/bin へ mboost と muse-memory を導入（SHA-256 検証付き・sudo 不要）
@@ -85,7 +85,7 @@ mboost doctor --root /path/to/your-workspace
 
 > Set up `muse-memory` for this workspace: run `mboost init` and `mboost connect --target muse`, then run `mboost doctor --json` and summarize any high-priority findings without modifying my `MEMORY.md` or `memory/` files unless I approve.
 
-> 旧 Python 版（v0.2.x / v0.3.0）の `.mboost/index.db` がそのまま動きます。**SQLite スキーマ v5・`mboost.toml`・`lint-ack.json` v2・MCP JSON-RPC 完全互換**です。
+> 旧 Python 版（v0.2.x / v0.3.x）の `.mboost/index.db` がそのまま動きます。**SQLite スキーマ v5・`mboost.toml`・`lint-ack.json` v2・MCP JSON-RPC 完全互換**です。v1.x の既定モデルは `multilingual-e5-small`（384 次元）のため、v0.3.1 で `embeddinggemma-300m`（768 次元）を使用していた場合は `mboost.toml` の `[search]` に `model = "embeddinggemma-300m"` を設定するか、`--model embeddinggemma-300m`（`MBOOST_MODEL=embeddinggemma-300m`）を指定してください。
 
 ---
 
@@ -122,8 +122,9 @@ $ mboost search "Aurora release checklist" --explain --root examples/corpus
 $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 # muse-memory doctor report (2026-12-25)
 
-- Score: 69/100 (grade D)
+- Score: 70/100 (grade C)
 - Findings: 5 (errors: 1, warnings: 3, info: 1)
+- Rubric: start 100; -15/error, -5/warn (max -15/category), info advisory (0)
 
 ## broken_links
 
@@ -147,6 +148,8 @@ $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 - **error** `MEMORY.md:5` — possible github_token (ghp_****) stored in memory
   - fix: Remove the credential from the note and rotate it; memory files can be synced or injected into prompts.
 ```
+
+採点基準: 100 点から減点（下限 `0`）。`error` は `-15`（上限なし）、`warn` は `-5`（カテゴリあたり最大 `-15`）、`info` は `0`（参考情報のみ）。グレードは `A`（`>=90`）・`B`（`>=80`）・`C`（`>=70`）・`D`（`>=60`）・`F`（`<60`）。
 
 ---
 
@@ -234,13 +237,14 @@ $ mboost doctor --today 2026-12-25 --root /tmp/mboost-doc-demo
 | `ruri-v3-30m` | `cl-nagoya/ruri-v3-30m`（`sirasagi62/ruri-v3-30m-ONNX`） | JA | 256 / 512 | 約 42 MiB | Apache-2.0 |
 | `embeddinggemma-300m` | `google/embeddinggemma-300m`（`onnx-community/embeddinggemma-300m-ONNX`） | 100+ 言語 | 768 / 512 | 約 330 MiB *（`sentence_embedding` + `.onnx_data`）* | Gemma |
 
-初回ハイブリッド実行時に ONNX 重みと `tokenizer.json` を `<data_dir>/model-cache/<model-key>/` へ原子的ダウンロード（stderr に 1 行通知）し、以降は完全オフライン動作します。`MBOOST_MODEL_CACHE` で複数ワークスペース間のキャッシュ共有が可能です。
+初回ハイブリッド実行時に ONNX 重みと `tokenizer.json` を `<data_dir>/model-cache/<model-key>/` へ原子的ダウンロード（stderr に 1 行通知。OS の CA ストアと TLS 復号プロキシ向けの `SSL_CERT_FILE` を信頼）し、以降は完全オフライン動作します。`MBOOST_MODEL_CACHE` で複数ワークスペース間のキャッシュ共有が可能です。v0.3.1 で `embeddinggemma-300m`（768 次元）を使用していた場合は、v1.x 既定の `multilingual-e5-small`（384 次元）と異なるため、`mboost.toml` の `[search]` に `model = "embeddinggemma-300m"` を設定するか `--model embeddinggemma-300m`（`MBOOST_MODEL=embeddinggemma-300m`）を指定してください。
 
 ### 既知の制限
 
 - `mboost doctor` の重複検出はオフラインの文字 3-gram Jaccard（`>= 0.8`、上限 4,000 エントリ）に加え、ハイブリッド `index.db` が存在する場合はキャッシュ済み埋め込みによる多言語コサイン重複検査を実行します（`--no-index` で無効、上限 2,000 チャンク、ONNX 取得なし）。
 - 単一ユーザー・ローカル UTF-8 POSIX 環境・最大約 50,000 チャンクを想定しています。
-- 事前ビルド済みバイナリの静的リンク ONNX ランタイム対象は `aarch64-apple-darwin`・`x86_64-unknown-linux-gnu` です（`ort 2.0.0-rc.15` は `x86_64-apple-darwin` / `aarch64-unknown-linux-gnu` 向け事前ビルドを配布していません）。
+- 初回ハイブリッド検索時は Hugging Face Hub へのアクセスが必要です（モデル取得は OS の CA ストアおよび `SSL_CERT_FILE` を信頼します）。オフラインでは `--fts-only` または事前配置した `MBOOST_MODEL_CACHE` を利用してください。
+- 事前ビルド済みバイナリの静的リンク ONNX ランタイム対象は `aarch64-apple-darwin`・`x86_64-unknown-linux-gnu`（Ubuntu 24.04+ / glibc 2.39+）です（`ort 2.0.0-rc.15` は `x86_64-apple-darwin` / `aarch64-unknown-linux-gnu` 向け事前ビルドを配布していません）。
 
 ---
 
